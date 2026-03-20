@@ -1,0 +1,94 @@
+{
+  "project": "<project-name>",
+  "repo": "<owner/repo>",
+  "base_branch": "main",
+  "workdir": "</absolute/repo/.orchestrator>",
+  "plan_source": {
+    "path": "<repo>/docs/implementation-plan.md",
+    "format": "markdown"
+  },
+  "model": "gpt-5.4",
+  "reasoning_effort": "xhigh",
+  "background": [
+    "<shared repo or product context>",
+    "<global constraints the supervisor should keep in view>"
+  ],
+  "supervisor": {
+    "interval_seconds": 30,
+    "max_parallel_tasks": 6,
+    "allow_manual_review": false,
+    "status_snapshot": true,
+    "notifications": true
+  },
+  "file_classes": {
+    "class_a": [
+      "docs/shared-governance.md"
+    ],
+    "class_b": [
+      "tests/test_shared_flow.py"
+    ],
+    "class_c": [
+      "src/feature_x.py"
+    ]
+  },
+  "merge_policy": {
+    "task_commit_policy": "one_commit_per_ralph_task",
+    "stale_branch_ttl_minutes": 120,
+    "dirty_repo_root": "defer",
+    "shared_doc_resolution": "supervisor_prefer",
+    "shared_infra_conflict": "semantic_replay"
+  },
+  "repair_policy": {
+    "task_local_retry_limit": 2,
+    "shared_fix_mode": "dedicated_repair_worktree",
+    "repair_consume_mode": "supervisor_required"
+  },
+  "tasks": [
+    {
+      "id": "t1",
+      "title": "<parent task title>",
+      "semantic_name": "feature-x",
+      "source_ref": {
+        "heading_path": [
+          "Phase 1",
+          "Feature X"
+        ]
+      },
+      "dependsOn": [],
+      "context": [
+        "<task-specific background>",
+        "<integration note or dependency detail>"
+      ],
+      "acceptance_criteria": [
+        "<observable parent-task outcome>"
+      ],
+      "completion_criteria": [
+        "All Ralph tasks committed",
+        "Parent task worktree clean"
+      ],
+      "ralph_tasks": [
+        {
+          "id": "t1-r1",
+          "title": "<ralph task title>",
+          "source_ref": {
+            "heading_path": [
+              "Phase 1",
+              "Feature X"
+            ],
+            "item": "Implement the first executable substep"
+          },
+          "gates": [
+            "tests"
+          ],
+          "context": [
+            "<files or subsystem focus>",
+            "<hint from previous run or known edge case>"
+          ],
+          "acceptance_criteria": [
+            "<observable Ralph-task outcome>"
+          ]
+        }
+      ]
+    }
+  ]
+}

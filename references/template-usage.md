@@ -1,0 +1,90 @@
+# Template Usage
+
+Use this reference when you want to bootstrap a run from the built-in `assets/` and `scripts/`.
+
+## Standard Flow
+
+1. Create a runtime manifest from [`assets/manifest.template.json`](../assets/manifest.template.json) at `<repo>/.orchestrator/manifest.json`.
+2. Bootstrap the repo-local runtime:
+
+   ```bash
+   python scripts/bootstrap_runtime.py --manifest /path/to/repo/.orchestrator/manifest.json
+   ```
+
+3. Edit `/path/to/repo/.orchestrator/manifest.json` in place:
+   - if the manifest comes from an existing Markdown plan, derive parent tasks, `ralph_tasks`, `dependsOn`, and source refs with [`plan-to-manifest.md`](plan-to-manifest.md);
+   - fill `base_branch`, task `semantic_name`, task structure, policies, and context;
+   - if `base_branch` is missing, ask the user; there is no default;
+   - if `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, or `supervisor.allow_manual_review` are missing, ask the user only for the missing values;
+   - if the user does not answer, write these defaults into the manifest:
+     - `model = gpt-5.4`
+     - `reasoning_effort = xhigh`
+     - `supervisor.max_parallel_tasks = 6`
+     - `supervisor.allow_manual_review = false`
+4. Validate the local manifest:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/validate_manifest.py \
+     /path/to/repo/.orchestrator/manifest.json
+   ```
+
+5. Render the current prompt for the active task:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1
+   ```
+
+6. Launch workers from the materialized local runtime. Do not keep running the long-lived workflow from the original skill path. Use [`references/agent-invocation.md`](agent-invocation.md) for the standard `tmux + codex` launch and prompt-injection contract.
+7. On a block:
+   - gather conflicted paths from `git merge-tree`, `git diff`, or an existing report;
+   - classify them with `.orchestrator/scripts/classify_merge_conflicts.py`;
+   - route the next action with `.orchestrator/scripts/route_repair.py`.
+   - if conflict classification or supervisor routing would become `manual_review` while `supervisor.allow_manual_review=false`, render and launch a resolution prompt instead.
+   - if scheduler / merge / replay routing needs AI judgment, render a supervisor decision prompt with `.orchestrator/scripts/render_supervisor_prompt.py` and send it to the `orch-supervisor` session.
+8. After each heartbeat cycle, refresh prompts and snapshots:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1
+
+   python /path/to/repo/.orchestrator/scripts/render_status_snapshot.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --json-out /path/to/repo/.orchestrator/status_snapshot.json \
+     --md-out /path/to/repo/.orchestrator/status_snapshot.md
+   ```
+
+9. When a task or repair finishes, inspect cleanup candidates:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/cleanup_runtime.py \
+     --runtime-root /path/to/repo/.orchestrator \
+     --state-file /path/to/repo/.orchestrator/runtime-state.json
+   ```
+
+10. Re-run cleanup with `--apply` only after you confirm the candidate list.
+
+## Notes
+
+- `bootstrap_runtime.py` materializes a repo-local runtime. It is not a manual `cp` workflow for individual Python files.
+- `.orchestrator/manifest.json` is the single source of truth for `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, and `supervisor.allow_manual_review`.
+- If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
+- Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
+- `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.
+- [`assets/manifest.template.json`](../assets/manifest.template.json) is the seed file; [`scripts/supervisor_loop.py.tmpl`](../scripts/supervisor_loop.py.tmpl) remains a bootstrap skeleton, not a complete runtime.
+
+## Default Safety Rules
+
+- Keep `cleanup_runtime.py` in dry-run mode until the candidate list looks right.
+- Refresh assets with `bootstrap_runtime.py --refresh-assets` when the skill changes, but avoid overwriting repo-specific template edits unless you intend to rebase them.
+- Treat `manual_review` as a conditional path:
+  - when allowed, stop for human review;
+  - when disallowed, route to resolution and carry previous resolution attempts into the next resolution prompt.
+- Resolution reuses the parent task worktree; it does not create a separate resolution worktree.
+- If `route_repair.py` returns `defer`, clean the integration surface before trying to consume repair again.
+- Do not bypass `validate_manifest.py`; broken manifests cause ambiguous control behavior later.

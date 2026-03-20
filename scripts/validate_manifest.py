@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Validate a parallel-worktree-orchestrator manifest."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+
+REQUIRED_TOP_LEVEL = {
+    "project",
+    "repo",
+    "base_branch",
+    "workdir",
+    "supervisor",
+    "file_classes",
+    "merge_policy",
+    "repair_policy",
+    "tasks",
+}
+REQUIRED_FILE_CLASSES = {"class_a", "class_b", "class_c"}
+OPTIONAL_TOP_LEVEL_STRING_LISTS = {"background"}
+OPTIONAL_TOP_LEVEL_STRINGS = {"model"}
+REQUIRED_PLAN_SOURCE = {"path", "format"}
+REQUIRED_SOURCE_REF = {"heading_path"}
+REQUIRED_MERGE_POLICY = {
+    "task_commit_policy",
+    "stale_branch_ttl_minutes",
+    "dirty_repo_root",
+    "shared_doc_resolution",
+    "shared_infra_conflict",
+}
+REQUIRED_REPAIR_POLICY = {
+    "task_local_retry_limit",
+    "shared_fix_mode",
+    "repair_consume_mode",
+}
+REQUIRED_TASK_FIELDS = {
+    "id",
+    "title",
+    "semantic_name",
+    "dependsOn",
+    "acceptance_criteria",
+    "completion_criteria",
+    "ralph_tasks",
+}
+REQUIRED_RALPH_FIELDS = {"id", "title", "gates", "acceptance_criteria"}
+TASK_COMMIT_POLICY = "one_commit_per_ralph_task"
+DEFAULT_MODEL = "gpt-5.4"
+DEFAULT_REASONING_EFFORT = "xhigh"
+DEFAULT_MAX_PARALLEL_TASKS = 6
+DEFAULT_ALLOW_MANUAL_REVIEW = False
+ALLOWED_REASONING_EFFORTS = {"low", "medium", "high", "xhigh"}
+SEMANTIC_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+def _fail(message: str) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def _load_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _fail(f"Manifest not found: {path}")
+    except json.JSONDecodeError as exc:
+        _fail(f"Invalid JSON in {path}: {exc}")
+    if not isinstance(data, dict):
+        _fail("Manifest root must be a JSON object")
+    return data
+
+
+def _require_keys(obj: dict, keys: set[str], label: str) -> None:
+    missing = sorted(keys - set(obj))
+    if missing:
+        _fail(f"{label} missing required keys: {', '.join(missing)}")
+
+
+def _require_string_list(value: object, label: str, *, allow_empty: bool = False) -> None:
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        _fail(f"{label} must be a list of non-empty strings")
+    if not allow_empty and not value:
+        _fail(f"{label} must not be empty")
+
+
+def _normalized_string(value: object, default: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return default
+    return value.strip()
+
+
+def _require_non_empty_string(value: object, label: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        _fail(f"{label} must be a non-empty string")
+
+
+def _validate_plan_source(value: object, label: str = "plan_source") -> None:
+    if not isinstance(value, dict):
+        _fail(f"{label} must be an object")
+    _require_keys(value, REQUIRED_PLAN_SOURCE, label)
+    _require_non_empty_string(value.get("path"), f"{label}.path")
+    if value.get("format") != "markdown":
+        _fail(f"{label}.format must be 'markdown'")
+
+
+def _validate_source_ref(value: object, label: str) -> None:
+    if not isinstance(value, dict):
+        _fail(f"{label} must be an object")
+    _require_keys(value, REQUIRED_SOURCE_REF, label)
+    _require_string_list(value.get("heading_path"), f"{label}.heading_path")
+    if "item" in value:
+        _require_non_empty_string(value.get("item"), f"{label}.item")
+
+
+def _normalize_reasoning_effort(value: object) -> str:
+    normalized = _normalized_string(value, DEFAULT_REASONING_EFFORT).lower()
+    if normalized not in ALLOWED_REASONING_EFFORTS:
+        _fail(
+            "reasoning_effort must be one of: "
+            + ", ".join(sorted(ALLOWED_REASONING_EFFORTS))
+        )
+    return normalized
+
+
+def _validate_semantic_name(value: object, label: str) -> str:
+    _require_non_empty_string(value, label)
+    normalized = str(value).strip()
+    if not SEMANTIC_NAME_RE.fullmatch(normalized):
+        _fail(
+            f"{label} must be a lowercase slug using only letters, digits, and hyphens"
+        )
+    return normalized
+
+
+def apply_manifest_defaults(manifest: dict) -> dict:
+    normalized = dict(manifest)
+    normalized["model"] = _normalized_string(manifest.get("model"), DEFAULT_MODEL)
+    normalized["reasoning_effort"] = _normalize_reasoning_effort(manifest.get("reasoning_effort"))
+    supervisor = normalized.get("supervisor")
+    if isinstance(supervisor, dict):
+        normalized_supervisor = dict(supervisor)
+        max_parallel = normalized_supervisor.get("max_parallel_tasks")
+        if max_parallel in (None, ""):
+            normalized_supervisor["max_parallel_tasks"] = DEFAULT_MAX_PARALLEL_TASKS
+        if "allow_manual_review" not in normalized_supervisor:
+            normalized_supervisor["allow_manual_review"] = DEFAULT_ALLOW_MANUAL_REVIEW
+        normalized["supervisor"] = normalized_supervisor
+    return normalized
+
+
+def validate_manifest(path: Path) -> dict:
+    manifest = _load_json(path)
+    _require_keys(manifest, REQUIRED_TOP_LEVEL, "Manifest")
+    manifest = apply_manifest_defaults(manifest)
+    for key in ("project", "repo", "base_branch", "workdir", "model"):
+        if not isinstance(manifest[key], str) or not manifest[key]:
+            _fail(f"{key} must be a non-empty string")
+    if not Path(manifest["workdir"]).is_absolute():
+        _fail("workdir must be an absolute path")
+    for key in OPTIONAL_TOP_LEVEL_STRING_LISTS:
+        if key in manifest:
+            _require_string_list(manifest[key], key)
+    for key in OPTIONAL_TOP_LEVEL_STRINGS:
+        if key in manifest and (not isinstance(manifest[key], str) or not manifest[key]):
+            _fail(f"{key} must be a non-empty string")
+    if "plan_source" in manifest:
+        _validate_plan_source(manifest["plan_source"])
+
+    supervisor = manifest["supervisor"]
+    if not isinstance(supervisor, dict):
+        _fail("supervisor must be an object")
+    interval = supervisor.get("interval_seconds")
+    if not isinstance(interval, int) or interval <= 0:
+        _fail("supervisor.interval_seconds must be a positive integer")
+    max_parallel = supervisor.get("max_parallel_tasks")
+    if not isinstance(max_parallel, int) or max_parallel <= 0:
+        _fail("supervisor.max_parallel_tasks must be a positive integer")
+    for flag in ("status_snapshot", "notifications"):
+        if flag in supervisor and not isinstance(supervisor[flag], bool):
+            _fail(f"supervisor.{flag} must be a boolean")
+    if not isinstance(supervisor.get("allow_manual_review"), bool):
+        _fail("supervisor.allow_manual_review must be a boolean")
+
+    file_classes = manifest["file_classes"]
+    if not isinstance(file_classes, dict):
+        _fail("file_classes must be an object")
+    _require_keys(file_classes, REQUIRED_FILE_CLASSES, "file_classes")
+    for key in sorted(REQUIRED_FILE_CLASSES):
+        _require_string_list(file_classes[key], f"file_classes.{key}", allow_empty=True)
+
+    merge_policy = manifest["merge_policy"]
+    if not isinstance(merge_policy, dict):
+        _fail("merge_policy must be an object")
+    _require_keys(merge_policy, REQUIRED_MERGE_POLICY, "merge_policy")
+    if merge_policy["task_commit_policy"] != TASK_COMMIT_POLICY:
+        _fail(f"merge_policy.task_commit_policy must be {TASK_COMMIT_POLICY!r}")
+    if not isinstance(merge_policy["stale_branch_ttl_minutes"], int) or merge_policy["stale_branch_ttl_minutes"] <= 0:
+        _fail("merge_policy.stale_branch_ttl_minutes must be a positive integer")
+
+    repair_policy = manifest["repair_policy"]
+    if not isinstance(repair_policy, dict):
+        _fail("repair_policy must be an object")
+    _require_keys(repair_policy, REQUIRED_REPAIR_POLICY, "repair_policy")
+    if not isinstance(repair_policy["task_local_retry_limit"], int) or repair_policy["task_local_retry_limit"] < 0:
+        _fail("repair_policy.task_local_retry_limit must be a non-negative integer")
+
+    tasks = manifest["tasks"]
+    if not isinstance(tasks, list) or not tasks:
+        _fail("tasks must be a non-empty list")
+
+    task_ids: set[str] = set()
+    semantic_names: set[str] = set()
+    for index, task in enumerate(tasks, start=1):
+        label = f"tasks[{index}]"
+        if not isinstance(task, dict):
+            _fail(f"{label} must be an object")
+        _require_keys(task, REQUIRED_TASK_FIELDS, label)
+        task_id = task["id"]
+        if not isinstance(task_id, str) or not task_id:
+            _fail(f"{label}.id must be a non-empty string")
+        if task_id in task_ids:
+            _fail(f"Duplicate task id: {task_id}")
+        task_ids.add(task_id)
+        if not isinstance(task["title"], str) or not task["title"]:
+            _fail(f"{label}.title must be a non-empty string")
+        semantic_name = _validate_semantic_name(task["semantic_name"], f"{label}.semantic_name")
+        if semantic_name in semantic_names:
+            _fail(f"Duplicate task semantic_name: {semantic_name}")
+        semantic_names.add(semantic_name)
+        _require_string_list(task["dependsOn"], f"{label}.dependsOn", allow_empty=True)
+        _require_string_list(task["acceptance_criteria"], f"{label}.acceptance_criteria")
+        _require_string_list(task["completion_criteria"], f"{label}.completion_criteria")
+        if "context" in task:
+            _require_string_list(task["context"], f"{label}.context")
+        if "source_ref" in task:
+            _validate_source_ref(task["source_ref"], f"{label}.source_ref")
+
+        ralph_tasks = task["ralph_tasks"]
+        if not isinstance(ralph_tasks, list) or not ralph_tasks:
+            _fail(f"{label}.ralph_tasks must be a non-empty list")
+        ralph_ids: set[str] = set()
+        for r_index, ralph_task in enumerate(ralph_tasks, start=1):
+            r_label = f"{label}.ralph_tasks[{r_index}]"
+            if not isinstance(ralph_task, dict):
+                _fail(f"{r_label} must be an object")
+            _require_keys(ralph_task, REQUIRED_RALPH_FIELDS, r_label)
+            ralph_id = ralph_task["id"]
+            if not isinstance(ralph_id, str) or not ralph_id:
+                _fail(f"{r_label}.id must be a non-empty string")
+            if ralph_id in ralph_ids:
+                _fail(f"Duplicate Ralph task id within {task_id}: {ralph_id}")
+            ralph_ids.add(ralph_id)
+            if not isinstance(ralph_task["title"], str) or not ralph_task["title"]:
+                _fail(f"{r_label}.title must be a non-empty string")
+            _require_string_list(ralph_task["gates"], f"{r_label}.gates")
+            _require_string_list(ralph_task["acceptance_criteria"], f"{r_label}.acceptance_criteria")
+            if "context" in ralph_task:
+                _require_string_list(ralph_task["context"], f"{r_label}.context")
+            if "source_ref" in ralph_task:
+                _validate_source_ref(ralph_task["source_ref"], f"{r_label}.source_ref")
+
+    unknown_dependencies = sorted(
+        dep for task in tasks for dep in task["dependsOn"] if dep not in task_ids
+    )
+    if unknown_dependencies:
+        _fail(
+            "Unknown task dependencies referenced: " + ", ".join(dict.fromkeys(unknown_dependencies))
+        )
+
+    return {
+        "project": manifest["project"],
+        "task_count": len(tasks),
+        "ralph_task_count": sum(len(task["ralph_tasks"]) for task in tasks),
+        "task_commit_policy": merge_policy["task_commit_policy"],
+        "base_branch": manifest["base_branch"],
+        "model": manifest["model"],
+        "reasoning_effort": manifest["reasoning_effort"],
+        "max_parallel_tasks": max_parallel,
+        "allow_manual_review": supervisor["allow_manual_review"],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path, help="Path to manifest.json")
+    args = parser.parse_args()
+
+    summary = validate_manifest(args.manifest)
+    print(
+        "Manifest is valid: "
+        f"project={summary['project']} "
+        f"tasks={summary['task_count']} "
+        f"ralph_tasks={summary['ralph_task_count']} "
+        f"task_commit_policy={summary['task_commit_policy']} "
+        f"base_branch={summary['base_branch']} "
+        f"model={summary['model']} "
+        f"reasoning_effort={summary['reasoning_effort']} "
+        f"max_parallel_tasks={summary['max_parallel_tasks']} "
+        f"allow_manual_review={summary['allow_manual_review']}"
+    )
+
+
+if __name__ == "__main__":
+    main()

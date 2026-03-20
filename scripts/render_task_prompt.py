@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Render a task prompt from manifest + runtime state + prior execution context."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+
+VALID_MODES = {"worker", "repair", "semantic_replay", "resolution"}
+RESOLUTION_ATTEMPT_BUDGET = 3
+
+
+def _load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _read_text(path: Path) -> str:
+    if not path.exists():
+        return ""
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _render_template(template: str, values: dict[str, str]) -> str:
+    rendered = template
+    for key, value in values.items():
+        rendered = rendered.replace(f"{{{{{key}}}}}", value)
+    return rendered
+
+
+def _bullet_list(items: list[str], *, empty: str = "- None") -> str:
+    cleaned = [item.strip() for item in items if str(item).strip()]
+    if not cleaned:
+        return empty
+    return "\n".join(f"- {item}" for item in cleaned)
+
+
+def _stringify_validation(value: object) -> str:
+    if isinstance(value, list):
+        return _bullet_list([str(item) for item in value], empty="- No validation output recorded")
+    if isinstance(value, dict):
+        return _bullet_list([f"{key}: {json.dumps(item, ensure_ascii=False)}" for key, item in value.items()])
+    if isinstance(value, str) and value.strip():
+        return f"- {value.strip()}"
+    return "- No validation output recorded"
+
+
+def _format_value(value: object, *, empty: str = "- None") -> str:
+    if value is None:
+        return empty
+    if isinstance(value, list):
+        if value and all(isinstance(item, str) for item in value):
+            return _bullet_list([str(item) for item in value], empty=empty)
+        if not value:
+            return empty
+        return f"```json\n{json.dumps(value, ensure_ascii=False, indent=2)}\n```"
+    if isinstance(value, dict):
+        if not value:
+            return empty
+        return f"```json\n{json.dumps(value, ensure_ascii=False, indent=2)}\n```"
+    if isinstance(value, str):
+        text = value.strip()
+        return text or empty
+    return str(value)
+
+
+def _find_task(manifest: dict, task_id: str) -> dict:
+    for task in manifest.get("tasks", []):
+        if task.get("id") == task_id:
+            return task
+    raise SystemExit(f"Unknown task id: {task_id}")
+
+
+def _find_ralph(task: dict, ralph_id: str) -> dict:
+    for ralph_task in task.get("ralph_tasks", []):
+        if ralph_task.get("id") == ralph_id:
+            return ralph_task
+    raise SystemExit(f"Unknown Ralph task id for {task['id']}: {ralph_id}")
+
+
+def _semantic_name(task: dict, task_state: dict | None = None) -> str:
+    if task_state is not None:
+        value = str(task_state.get("semantic_name") or "").strip()
+        if value:
+            return value
+    return str(task.get("semantic_name") or task["id"]).strip()
+
+
+def _default_task_paths(task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    semantic_name = _semantic_name(task, task_state)
+    worktree_root = runtime_root / "worktrees"
+    return {
+        "semantic_name": semantic_name,
+        "worktree": str(task_state.get("worktree") or (worktree_root / semantic_name)),
+        "repair_worktree": str(task_state.get("repair_worktree") or (worktree_root / f"repair-{semantic_name}")),
+        "replay_worktree": str(task_state.get("replay_worktree") or (worktree_root / f"replay-{semantic_name}")),
+        "branch": str(task_state.get("branch") or semantic_name),
+        "repair_branch": str(task_state.get("repair_branch") or f"repair-{semantic_name}"),
+        "replay_branch": str(task_state.get("replay_branch") or f"replay-{semantic_name}"),
+    }
+
+
+def _current_ralph_id(task: dict, task_state: dict) -> str:
+    current = str(task_state.get("current_ralph_task") or "").strip()
+    if current:
+        return current
+    completed = set(task_state.get("completed_ralph_tasks") or [])
+    for ralph_task in task.get("ralph_tasks", []):
+        if ralph_task["id"] not in completed:
+            return ralph_task["id"]
+    return task["ralph_tasks"][-1]["id"]
+
+
+def _read_report(runtime_root: Path, task_id: str, task_state: dict, current_ralph_id: str, mode: str) -> dict:
+    candidates: list[Path] = []
+    last_report_path = str(task_state.get("last_report_path") or "").strip()
+    if last_report_path:
+        candidates.append(Path(last_report_path))
+    report_dir = runtime_root / "reports" / task_id
+    if mode == "worker":
+        candidates.append(report_dir / f"{current_ralph_id}.json")
+    elif mode == "repair":
+        candidates.append(report_dir / "repair.json")
+    elif mode == "resolution":
+        resolution_report = str(task_state.get("last_resolution_report_path") or "").strip()
+        if resolution_report:
+            candidates.append(Path(resolution_report))
+        candidates.append(report_dir / "resolution.json")
+    else:
+        candidates.append(report_dir / "semantic_replay.json")
+    candidates.append(report_dir / "latest.json")
+    for path in candidates:
+        if path.exists():
+            return _load_json(path)
+    return {}
+
+
+def _dependency_status(task: dict, all_tasks: dict) -> str:
+    lines = []
+    for dependency in task.get("dependsOn", []):
+        dep_state = all_tasks.get(dependency, {})
+        dep_status = str(dep_state.get("status") or "pending")
+        dep_summary = str(dep_state.get("summary") or "").strip()
+        line = f"{dependency}: {dep_status}"
+        if dep_summary:
+            line += f" ({dep_summary})"
+        lines.append(line)
+    return _bullet_list(lines)
+
+
+def _completed_ralph_tasks(task_state: dict) -> str:
+    completed = task_state.get("completed_ralph_tasks") or []
+    commit_map = task_state.get("ralph_commits") or {}
+    lines = []
+    for ralph_id in completed:
+        commit_id = str(commit_map.get(ralph_id) or "").strip()
+        line = ralph_id
+        if commit_id:
+            line += f" -> {commit_id}"
+        lines.append(line)
+    return _bullet_list(lines, empty="- No Ralph tasks committed yet")
+
+
+def _background_context(
+    manifest: dict,
+    task: dict,
+    ralph_task: dict | None,
+    runtime_root: Path,
+) -> str:
+    sections = []
+    task_context = task.get("context") or []
+    if task_context:
+        sections.append("Parent-task context:\n" + _bullet_list([str(item) for item in task_context]))
+    if ralph_task is not None:
+        ralph_context = ralph_task.get("context") or []
+        if ralph_context:
+            sections.append("Current Ralph-task context:\n" + _bullet_list([str(item) for item in ralph_context]))
+
+    project_background = _read_text(runtime_root / "context" / "project_background.md")
+    if project_background:
+        sections.append("Runtime background file:\n" + project_background)
+    else:
+        manifest_background = manifest.get("background") or []
+        if manifest_background:
+            sections.append("Project background:\n" + _bullet_list([str(item) for item in manifest_background]))
+
+    if not sections:
+        return "No background context recorded."
+    return "\n\n".join(sections)
+
+
+def _supervisor_notes(runtime_root: Path, state: dict, task_state: dict) -> str:
+    notes = []
+    runtime_notes = _read_text(runtime_root / "context" / "supervisor_notes.md")
+    if runtime_notes:
+        notes.append(runtime_notes)
+    task_notes = str(task_state.get("supervisor_notes") or "").strip()
+    if task_notes:
+        notes.append(task_notes)
+    global_notes = str(state.get("supervisor_notes") or "").strip()
+    if global_notes:
+        notes.append(global_notes)
+    return "\n\n".join(notes) if notes else "No supervisor notes recorded."
+
+
+def _infer_mode(task_state: dict) -> str:
+    status = str(task_state.get("status") or "").strip()
+    if status == "repair_in_progress":
+        return "repair"
+    if status == "semantic_replay_required":
+        return "semantic_replay"
+    if status == "resolution_in_progress":
+        return "resolution"
+    return "worker"
+
+
+def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> tuple[dict[str, str], str]:
+    current_ralph_id = _current_ralph_id(task, task_state)
+    ralph_task = _find_ralph(task, current_ralph_id)
+    last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "worker")
+    last_attempt = task_state.get("last_attempt") or {}
+    summary = str(last_report.get("summary") or last_attempt.get("summary") or task_state.get("summary") or "").strip()
+    paths = _default_task_paths(task, task_state, runtime_root)
+    values = {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "parent_task_acceptance_criteria": _bullet_list([str(item) for item in task.get("acceptance_criteria", [])]),
+        "parent_task_completion_criteria": _bullet_list([str(item) for item in task.get("completion_criteria", [])]),
+        "ralph_task_id": current_ralph_id,
+        "ralph_task_title": str(ralph_task.get("title") or ""),
+        "worktree_path": paths["worktree"],
+        "allowed_write_roots": _bullet_list(
+            [str(item) for item in task_state.get("allowed_write_roots", [])],
+            empty=f"- {paths['worktree']}",
+        ),
+        "background_context": _background_context(manifest, task, ralph_task, runtime_root),
+        "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
+        "completed_ralph_tasks": _completed_ralph_tasks(task_state),
+        "last_attempt_summary": summary or "No previous attempt summary recorded.",
+        "last_validation": _stringify_validation(last_report.get("validation") or last_attempt.get("validation")),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+        "gates": _bullet_list([str(item) for item in ralph_task.get("gates", [])]),
+        "acceptance_criteria": _bullet_list([str(item) for item in ralph_task.get("acceptance_criteria", [])]),
+    }
+    return values, current_ralph_id
+
+
+def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    current_ralph_id = _current_ralph_id(task, task_state)
+    last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "repair")
+    retry_context = last_report.get("retry_context") or task_state.get("retry_context") or []
+    paths = _default_task_paths(task, task_state, runtime_root)
+    if isinstance(retry_context, str):
+        retry_items = [retry_context]
+    else:
+        retry_items = [str(item) for item in retry_context]
+    return {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "repair_branch": paths["repair_branch"],
+        "repair_worktree_path": paths["repair_worktree"],
+        "blocker_summary": str(task_state.get("blocker_summary") or task_state.get("summary") or "No blocker summary recorded."),
+        "background_context": _background_context(manifest, task, None, runtime_root),
+        "retry_context": _bullet_list(retry_items, empty="- No retry context recorded"),
+        "last_attempt_summary": str(last_report.get("summary") or task_state.get("summary") or "No previous repair attempt recorded."),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+    }
+
+
+def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    current_ralph_id = _current_ralph_id(task, task_state)
+    last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "semantic_replay")
+    retry_context = last_report.get("retry_context") or task_state.get("retry_context") or []
+    paths = _default_task_paths(task, task_state, runtime_root)
+    if isinstance(retry_context, str):
+        retry_items = [retry_context]
+    else:
+        retry_items = [str(item) for item in retry_context]
+    conflicted_paths = [str(item) for item in task_state.get("conflicted_paths", [])]
+    return {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "replay_branch": paths["replay_branch"],
+        "replay_worktree_path": paths["replay_worktree"],
+        "conflicted_paths": _bullet_list(conflicted_paths, empty="- No conflicted paths recorded"),
+        "background_context": _background_context(manifest, task, None, runtime_root),
+        "retry_context": _bullet_list(retry_items, empty="- No replay context recorded"),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+    }
+
+
+def _resolution_attempt_history(task_state: dict) -> str:
+    attempts = task_state.get("resolution_attempts") or []
+    lines = []
+    for attempt in attempts:
+        if not isinstance(attempt, dict):
+            continue
+        index = attempt.get("attempt_index")
+        result = str(attempt.get("result") or "unknown").strip() or "unknown"
+        summary = str(attempt.get("summary") or "").strip()
+        unresolved_reason = str(attempt.get("unresolved_reason") or "").strip()
+        actions = attempt.get("actions_tried") or []
+        line = f"Attempt {index}: result={result}"
+        if summary:
+            line += f"; summary={summary}"
+        if unresolved_reason:
+            line += f"; unresolved_reason={unresolved_reason}"
+        lines.append(line)
+        if isinstance(actions, list):
+            lines.extend(f"  action: {item}" for item in actions if str(item).strip())
+    return _bullet_list(lines, empty="- No prior resolution attempts recorded")
+
+
+def _next_resolution_attempt_index(task_state: dict) -> int:
+    attempts = task_state.get("resolution_attempts") or []
+    if attempts and isinstance(attempts[-1], dict):
+        last_attempt = attempts[-1]
+        result = str(last_attempt.get("result") or "").strip().lower()
+        if result in {"", "pending", "in_progress"}:
+            index = last_attempt.get("attempt_index")
+            if isinstance(index, int) and index > 0:
+                return index
+    return int(task_state.get("resolution_attempt_count") or 0) + 1
+
+
+def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    last_report = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "resolution")
+    paths = _default_task_paths(task, task_state, runtime_root)
+    conflicted_paths = [str(item) for item in task_state.get("conflicted_paths", [])]
+    conflict_summary = {
+        "shared_conflict_class": task_state.get("shared_conflict_class"),
+        "conflicted_paths": conflicted_paths,
+    }
+    blocker_summary = str(
+        task_state.get("blocker_summary")
+        or task_state.get("summary")
+        or last_report.get("summary")
+        or "No unresolved-case summary recorded."
+    )
+    return {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "resolution_case_id": str(task_state.get("resolution_case_id") or f"{task['id']}-resolution"),
+        "resolution_case_fingerprint": str(task_state.get("resolution_case_fingerprint") or "pending-fingerprint"),
+        "resolution_attempt_index": str(_next_resolution_attempt_index(task_state)),
+        "resolution_attempt_budget": str(RESOLUTION_ATTEMPT_BUDGET),
+        "allow_manual_review": str(bool(manifest.get("supervisor", {}).get("allow_manual_review", False))).lower(),
+        "worktree_path": paths["worktree"],
+        "blocker_summary": blocker_summary,
+        "background_context": _background_context(manifest, task, None, runtime_root),
+        "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
+        "candidate_actions": _format_value(task_state.get("candidate_actions"), empty="- No candidate actions recorded"),
+        "conflict_summary": _format_value(conflict_summary, empty="- No conflict summary recorded"),
+        "previous_resolution_attempts": _resolution_attempt_history(task_state),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+    }
+
+
+def _template_path(runtime_root: Path, mode: str, explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    mapping = {
+        "worker": "worker_prompt.md.tmpl",
+        "repair": "repair_prompt.md.tmpl",
+        "semantic_replay": "semantic_replay_prompt.md.tmpl",
+        "resolution": "resolution_prompt.md.tmpl",
+    }
+    return runtime_root / "templates" / mapping[mode]
+
+
+def _output_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: str | None, explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    task_dir = runtime_root / "prompts" / task_id
+    if mode == "worker" and current_ralph_id:
+        return task_dir / f"{current_ralph_id}.md"
+    if mode == "repair":
+        return task_dir / "repair.md"
+    if mode == "resolution":
+        return task_dir / "resolution.md"
+    return task_dir / "semantic_replay.md"
+
+
+def _report_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: str | None) -> Path:
+    report_dir = runtime_root / "reports" / task_id
+    if mode == "worker" and current_ralph_id:
+        return report_dir / f"{current_ralph_id}.json"
+    if mode == "repair":
+        return report_dir / "repair.json"
+    if mode == "resolution":
+        return report_dir / "resolution.json"
+    return report_dir / "semantic_replay.json"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--mode", choices=sorted(VALID_MODES))
+    parser.add_argument("--template", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--update-state", action="store_true")
+    args = parser.parse_args()
+
+    manifest = _load_json(args.manifest)
+    state = _load_json(args.state)
+    runtime_root = Path(manifest.get("workdir") or args.manifest.parent)
+    task = _find_task(manifest, args.task_id)
+    task_state = dict(state.get("tasks", {}).get(args.task_id, {}))
+    task_state["_state"] = state
+    task_state["_all_tasks"] = state.get("tasks", {})
+    mode = args.mode or _infer_mode(task_state)
+
+    current_ralph_id: str | None = None
+    if mode == "worker":
+        values, current_ralph_id = _worker_values(manifest, task, task_state, runtime_root)
+    elif mode == "repair":
+        values = _repair_values(manifest, task, task_state, runtime_root)
+    elif mode == "resolution":
+        values = _resolution_values(manifest, task, task_state, runtime_root)
+    else:
+        values = _semantic_replay_values(manifest, task, task_state, runtime_root)
+
+    report_path = _report_path(runtime_root, task["id"], mode, current_ralph_id)
+    values["report_path"] = str(report_path)
+    if mode == "worker":
+        values["parent_report_path"] = str(runtime_root / "reports" / task["id"] / "parent.json")
+
+    template_path = _template_path(runtime_root, mode, args.template)
+    template = template_path.read_text(encoding="utf-8")
+    rendered = _render_template(template, values)
+
+    output_path = _output_path(runtime_root, task["id"], mode, current_ralph_id, args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(rendered if rendered.endswith("\n") else rendered + "\n", encoding="utf-8")
+
+    if args.update_state:
+        tasks = state.setdefault("tasks", {})
+        state_task = tasks.setdefault(task["id"], {})
+        state_task["current_prompt_path"] = str(output_path)
+        args.state.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    result = {
+        "task_id": task["id"],
+        "mode": mode,
+        "current_ralph_task": current_ralph_id,
+        "template": str(template_path),
+        "output": str(output_path),
+        "report_path": str(report_path),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

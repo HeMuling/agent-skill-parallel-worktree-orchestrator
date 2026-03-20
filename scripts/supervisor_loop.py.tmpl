@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Bootstrap skeleton for a supervisor-first orchestrator loop."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+MANIFEST_PATH = Path("{{manifest_path}}")
+STATE_PATH = Path("{{state_path}}")
+RUNTIME_ROOT = Path("{{runtime_root}}")
+SOCKET_PATH = Path("{{socket_path}}")
+INTERVAL_SECONDS = {{interval_seconds}}
+SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
+TMUX_HELPER = SCRIPTS_DIR / "tmux_codex_session.py"
+RESOLUTION_ATTEMPT_BUDGET = 3
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def load_manifest() -> dict:
+    return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def load_state() -> dict:
+    if not STATE_PATH.exists():
+        return {"tasks": {}}
+    return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+
+
+def save_state(state: dict) -> None:
+    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _run_json(cmd: list[str]) -> dict:
+    result = subprocess.run(cmd, check=True, text=True, capture_output=True)
+    return json.loads(result.stdout)
+
+
+def _model(manifest: dict) -> str:
+    return str(manifest.get("model") or "gpt-5.4")
+
+
+def _reasoning_effort(manifest: dict) -> str:
+    return str(manifest.get("reasoning_effort") or "xhigh")
+
+
+def _allow_manual_review(manifest: dict) -> bool:
+    return bool(manifest.get("supervisor", {}).get("allow_manual_review", False))
+
+
+def _repo_root() -> Path:
+    return RUNTIME_ROOT.parent
+
+
+def _task_manifest(manifest: dict, task_id: str) -> dict:
+    for task in manifest.get("tasks", []):
+        if task.get("id") == task_id:
+            return task
+    raise KeyError(f"Unknown task id: {task_id}")
+
+
+def _task_names(manifest: dict, task_id: str, task_state: dict | None = None) -> dict[str, str]:
+    task = _task_manifest(manifest, task_id)
+    semantic_name = str((task_state or {}).get("semantic_name") or task.get("semantic_name") or task_id).strip()
+    worktree_root = RUNTIME_ROOT / "worktrees"
+    return {
+        "semantic_name": semantic_name,
+        "worktree": str((task_state or {}).get("worktree") or (worktree_root / semantic_name)),
+        "repair_worktree": str((task_state or {}).get("repair_worktree") or (worktree_root / f"repair-{semantic_name}")),
+        "replay_worktree": str((task_state or {}).get("replay_worktree") or (worktree_root / f"replay-{semantic_name}")),
+        "branch": str((task_state or {}).get("branch") or semantic_name),
+        "repair_branch": str((task_state or {}).get("repair_branch") or f"repair-{semantic_name}"),
+        "replay_branch": str((task_state or {}).get("replay_branch") or f"replay-{semantic_name}"),
+        "session": str((task_state or {}).get("session") or f"task-{semantic_name}"),
+        "repair_session": str((task_state or {}).get("repair_session") or f"repair-{semantic_name}"),
+        "replay_session": str((task_state or {}).get("replay_session") or f"replay-{semantic_name}"),
+        "resolution_session": str((task_state or {}).get("resolution_session") or f"resolution-{semantic_name}"),
+    }
+
+
+def ensure_supervisor_session(manifest: dict, state: dict) -> dict:
+    session = str(state.get("supervisor_session") or "orch-supervisor")
+    state["supervisor_session"] = session
+    return _run_json(
+        [
+            "python3",
+            str(TMUX_HELPER),
+            "ensure-session",
+            "--socket-path",
+            str(SOCKET_PATH),
+            "--session",
+            session,
+            "--cwd",
+            str(_repo_root()),
+            "--model",
+            _model(manifest),
+            "--reasoning-effort",
+            _reasoning_effort(manifest),
+        ]
+    )
+
+
+def ensure_task_session(manifest: dict, state: dict, task_id: str, mode: str) -> dict:
+    task_state = state["tasks"][task_id]
+    names = _task_names(manifest, task_id, task_state)
+    if mode == "repair":
+        session = names["repair_session"]
+        cwd = Path(names["repair_worktree"])
+    elif mode == "semantic_replay":
+        session = names["replay_session"]
+        cwd = Path(names["replay_worktree"])
+    elif mode == "resolution":
+        session = names["resolution_session"]
+        cwd = Path(names["worktree"])
+    else:
+        session = names["session"]
+        cwd = Path(names["worktree"])
+    return _run_json(
+        [
+            "python3",
+            str(TMUX_HELPER),
+            "ensure-session",
+            "--socket-path",
+            str(SOCKET_PATH),
+            "--session",
+            session,
+            "--cwd",
+            str(cwd),
+            "--model",
+            _model(manifest),
+            "--reasoning-effort",
+            _reasoning_effort(manifest),
+        ]
+    )
+
+
+def push_prompt(session: str, prompt_path: str) -> dict:
+    return _run_json(
+        [
+            "python3",
+            str(TMUX_HELPER),
+            "push-prompt",
+            "--socket-path",
+            str(SOCKET_PATH),
+            "--session",
+            session,
+            "--prompt-file",
+            prompt_path,
+        ]
+    )
+
+
+def render_task_prompt(task_id: str, mode: str | None = None) -> dict:
+    cmd = [
+        "python3",
+        str(SCRIPTS_DIR / "render_task_prompt.py"),
+        "--manifest",
+        str(MANIFEST_PATH),
+        "--state",
+        str(STATE_PATH),
+        "--task-id",
+        task_id,
+        "--update-state",
+    ]
+    if mode:
+        cmd.extend(["--mode", mode])
+    return _run_json(cmd)
+
+
+def request_supervisor_decision(
+    state: dict,
+    *,
+    decision_id: str,
+    task_id: str | None = None,
+    candidate_actions_file: Path | None = None,
+    conflict_summary_file: Path | None = None,
+) -> dict:
+    ensure_supervisor_session(load_manifest(), state)
+    cmd = [
+        "python3",
+        str(SCRIPTS_DIR / "render_supervisor_prompt.py"),
+        "--manifest",
+        str(MANIFEST_PATH),
+        "--state",
+        str(STATE_PATH),
+        "--decision-id",
+        decision_id,
+        "--update-state",
+    ]
+    if task_id:
+        cmd.extend(["--task-id", task_id])
+    if candidate_actions_file:
+        cmd.extend(["--candidate-actions-file", str(candidate_actions_file)])
+    if conflict_summary_file:
+        cmd.extend(["--conflict-summary-file", str(conflict_summary_file)])
+    prompt_info = _run_json(cmd)
+    push_prompt(str(state["supervisor_session"]), prompt_info["output"])
+    return prompt_info
+
+
+def _stable_hash(payload: dict) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _resolution_report_path(task_id: str) -> Path:
+    return RUNTIME_ROOT / "reports" / task_id / "resolution.json"
+
+
+def _resolution_case_payload(state: dict, task_id: str) -> dict:
+    task_state = state.get("tasks", {}).get(task_id, {})
+    return {
+        "status": task_state.get("status"),
+        "summary": task_state.get("summary"),
+        "blocker_summary": task_state.get("blocker_summary"),
+        "shared_conflict_class": task_state.get("shared_conflict_class"),
+        "conflicted_paths": task_state.get("conflicted_paths") or [],
+        "candidate_actions": task_state.get("candidate_actions") or [],
+        "dependency_status": {
+            dep_id: {
+                "status": dep_state.get("status"),
+                "summary": dep_state.get("summary"),
+            }
+            for dep_id, dep_state in sorted(state.get("tasks", {}).items())
+        },
+        "current_ralph_task": task_state.get("current_ralph_task"),
+        "last_report_path": task_state.get("last_report_path"),
+        "supervisor_notes": task_state.get("supervisor_notes") or state.get("supervisor_notes"),
+    }
+
+
+def ensure_resolution_case(state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    fingerprint = _stable_hash(_resolution_case_payload(state, task_id))
+    current_fingerprint = str(task_state.get("resolution_case_fingerprint") or "")
+    if fingerprint != current_fingerprint:
+        task_state["resolution_case_fingerprint"] = fingerprint
+        task_state["resolution_case_id"] = f"{task_id}-resolution-{_utc_now().replace(':', '').replace('-', '')}"
+        task_state["resolution_attempt_count"] = 0
+        task_state["resolution_attempts"] = []
+        task_state["last_resolution_report_path"] = ""
+        return {
+            "task_id": task_id,
+            "case_id": task_state["resolution_case_id"],
+            "fingerprint": fingerprint,
+            "changed": True,
+        }
+    return {
+        "task_id": task_id,
+        "case_id": task_state.get("resolution_case_id"),
+        "fingerprint": fingerprint,
+        "changed": False,
+    }
+
+
+def queue_resolution(manifest: dict, state: dict, task_id: str) -> dict:
+    case_info = ensure_resolution_case(state, task_id)
+    task_state = state["tasks"][task_id]
+    attempts = int(task_state.get("resolution_attempt_count") or 0)
+    attempt_history = task_state.get("resolution_attempts") or []
+    if attempt_history and str(attempt_history[-1].get("result") or "").strip() in {"", "pending", "in_progress"}:
+        return {
+            "task_id": task_id,
+            "queued": False,
+            "blocked": False,
+            "reason": "resolution_attempt_already_in_progress",
+            "case_id": task_state.get("resolution_case_id"),
+            "attempt_count": attempts,
+        }
+    if attempts >= RESOLUTION_ATTEMPT_BUDGET:
+        task_state["status"] = "blocked"
+        task_state["summary"] = "Resolution attempt budget exhausted for unchanged unresolved case"
+        return {
+            "task_id": task_id,
+            "queued": False,
+            "blocked": True,
+            "reason": "resolution_attempt_budget_exhausted",
+            "case_id": task_state.get("resolution_case_id"),
+            "attempt_count": attempts,
+        }
+
+    prompt_info = render_task_prompt(task_id, "resolution")
+    ensure_task_session(manifest, state, task_id, "resolution")
+    push_prompt(str(task_state["resolution_session"]), prompt_info["output"])
+    attempt_index = attempts + 1
+    task_state["status"] = "resolution_in_progress"
+    task_state["resolution_attempt_count"] = attempt_index
+    task_state.setdefault("resolution_attempts", []).append(
+        {
+            "attempt_index": attempt_index,
+            "prompt_path": prompt_info["output"],
+            "summary": "",
+            "actions_tried": [],
+            "result": "pending",
+            "unresolved_reason": "",
+            "report_path": prompt_info["report_path"],
+            "created_at": _utc_now(),
+        }
+    )
+    return {
+        "task_id": task_id,
+        "queued": True,
+        "case_id": task_state.get("resolution_case_id"),
+        "attempt_index": attempt_index,
+        "case_changed": case_info["changed"],
+        "prompt_path": prompt_info["output"],
+    }
+
+
+def consume_resolution_report(state: dict, task_id: str, report_path: Path | None = None) -> dict:
+    task_state = state["tasks"][task_id]
+    path = report_path or Path(task_state.get("last_resolution_report_path") or _resolution_report_path(task_id))
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    task_state["last_resolution_report_path"] = str(path)
+    task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    attempts = task_state.setdefault("resolution_attempts", [])
+    target_attempt = None
+    if attempts:
+        last_attempt = attempts[-1]
+        if str(last_attempt.get("result") or "").strip() in {"", "pending", "in_progress"}:
+            target_attempt = last_attempt
+    if target_attempt is None:
+        target_attempt = {
+            "attempt_index": int(report.get("attempt_index") or (len(attempts) + 1)),
+            "created_at": _utc_now(),
+        }
+        attempts.append(target_attempt)
+
+    target_attempt["summary"] = str(report.get("summary") or "").strip()
+    target_attempt["actions_tried"] = report.get("actions_tried") or []
+    target_attempt["result"] = str(report.get("result") or ("resolved" if report.get("resolved") else "unresolved")).strip()
+    target_attempt["unresolved_reason"] = str(report.get("unresolved_reason") or "").strip()
+    target_attempt["report_path"] = str(path)
+
+    if bool(report.get("resolved")):
+        return {
+            "task_id": task_id,
+            "consumed": True,
+            "resolved": True,
+            "recommended_action": report.get("recommended_action"),
+            "report_path": str(path),
+        }
+
+    if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET:
+        task_state["status"] = "blocked"
+        task_state["summary"] = str(report.get("unresolved_reason") or report.get("summary") or task_state.get("summary") or "").strip()
+
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "resolved": False,
+        "recommended_action": report.get("recommended_action"),
+        "report_path": str(path),
+    }
+
+
+def ensure_state_defaults(manifest: dict, state: dict) -> None:
+    tasks = state.setdefault("tasks", {})
+    state.setdefault("supervisor_session", "orch-supervisor")
+    state.setdefault("name_registry_path", str(RUNTIME_ROOT / "name-registry.json"))
+    for task in manifest.get("tasks", []):
+        task_state = tasks.setdefault(task["id"], {})
+        names = _task_names(manifest, task["id"], task_state)
+        task_state.setdefault("status", "pending")
+        task_state.setdefault("summary", "")
+        task_state.setdefault("semantic_name", names["semantic_name"])
+        task_state.setdefault("worktree", names["worktree"])
+        task_state.setdefault("repair_worktree", names["repair_worktree"])
+        task_state.setdefault("replay_worktree", names["replay_worktree"])
+        task_state.setdefault("prompt_dir", str(RUNTIME_ROOT / "prompts" / task["id"]))
+        task_state.setdefault("report_dir", str(RUNTIME_ROOT / "reports" / task["id"]))
+        task_state.setdefault("allowed_write_roots", [names["worktree"]])
+        task_state.setdefault("current_ralph_task", task["ralph_tasks"][0]["id"])
+        task_state.setdefault("completed_ralph_tasks", [])
+        task_state.setdefault("session", names["session"])
+        task_state.setdefault("repair_session", names["repair_session"])
+        task_state.setdefault("replay_session", names["replay_session"])
+        task_state.setdefault("resolution_session", names["resolution_session"])
+        task_state.setdefault("current_prompt_path", "")
+        task_state.setdefault("last_report_path", "")
+        task_state.setdefault("branch", names["branch"])
+        task_state.setdefault("repair_branch", names["repair_branch"])
+        task_state.setdefault("replay_branch", names["replay_branch"])
+        task_state.setdefault("conflicted_paths", [])
+        task_state.setdefault("last_decision_id", "")
+        task_state.setdefault("resolution_case_id", "")
+        task_state.setdefault("resolution_case_fingerprint", "")
+        task_state.setdefault("resolution_attempt_count", 0)
+        task_state.setdefault("resolution_attempts", [])
+        task_state.setdefault("last_resolution_report_path", "")
+    state.setdefault("repo_root_dirty", False)
+    state["updated_at"] = _utc_now()
+
+
+def heartbeat(manifest: dict, state: dict) -> None:
+    ensure_state_defaults(manifest, state)
+    ensure_supervisor_session(manifest, state)
+    # Fill in repo-specific worker polling and status ingestion here.
+    # Typical pattern:
+    # - call render_task_prompt(...) when a task needs a new worker / repair / replay turn
+    # - call ensure_task_session(...) for the target mode
+    # - call push_prompt(...) with the rendered prompt path
+    # - call request_supervisor_decision(...) when scheduler / merge / replay routing
+    #   needs an AI decision report
+    # - if a decision would normally return manual_review and allow_manual_review
+    #   is false, call queue_resolution(...) instead
+    # - once a resolution report exists, call consume_resolution_report(...)
+
+
+def route_merges(manifest: dict, state: dict) -> None:
+    # Fill in repo-specific merge gating here.
+    return None
+
+
+def route_repairs(manifest: dict, state: dict) -> None:
+    # Fill in repo-specific repair / replay routing here.
+    return None
+
+
+def render_prompts(manifest: dict, state: dict) -> None:
+    for task in manifest.get("tasks", []):
+        task_state = state.get("tasks", {}).get(task["id"], {})
+        status = str(task_state.get("status") or "pending")
+        if status in {"running", "failed", "pending"}:
+            render_task_prompt(task["id"], "worker")
+        elif status == "blocked":
+            if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET and task_state.get("resolution_case_id"):
+                continue
+            render_task_prompt(task["id"], "worker")
+        elif status == "repair_in_progress":
+            render_task_prompt(task["id"], "repair")
+        elif status == "semantic_replay_required":
+            render_task_prompt(task["id"], "semantic_replay")
+        elif status == "resolution_in_progress":
+            render_task_prompt(task["id"], "resolution")
+
+
+def render_snapshots(manifest: dict, state: dict) -> None:
+    subprocess.run(
+        [
+            "python3",
+            str(SCRIPTS_DIR / "render_status_snapshot.py"),
+            "--manifest",
+            str(MANIFEST_PATH),
+            "--state",
+            str(STATE_PATH),
+            "--json-out",
+            str(RUNTIME_ROOT / "status_snapshot.json"),
+            "--md-out",
+            str(RUNTIME_ROOT / "status_snapshot.md"),
+        ],
+        check=False,
+    )
+
+
+def cleanup(manifest: dict, state: dict) -> None:
+    subprocess.run(
+        [
+            "python3",
+            str(SCRIPTS_DIR / "cleanup_runtime.py"),
+            "--runtime-root",
+            str(RUNTIME_ROOT),
+            "--state-file",
+            str(STATE_PATH),
+            "--socket-path",
+            str(SOCKET_PATH),
+        ],
+        check=False,
+    )
+
+
+def run_once() -> None:
+    manifest = load_manifest()
+    state = load_state()
+    heartbeat(manifest, state)
+    save_state(state)
+    render_prompts(manifest, state)
+    state = load_state()
+    route_merges(manifest, state)
+    route_repairs(manifest, state)
+    save_state(state)
+    render_snapshots(manifest, state)
+    cleanup(manifest, state)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true", help="Run a single heartbeat instead of a long-lived loop")
+    args = parser.parse_args()
+
+    if args.once:
+        run_once()
+        return
+
+    while True:
+        run_once()
+        time.sleep(INTERVAL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,57 @@
+# Semantic Replay Worker
+
+You are handling a Class B shared-infra conflict through semantic replay.
+
+## Context
+
+- Project: `{{project}}`
+- Parent task id: `{{parent_task_id}}`
+- Parent task title: `{{parent_task_title}}`
+- Parent task semantic name: `{{parent_task_semantic_name}}`
+- Replay branch: `{{replay_branch}}`
+- Replay worktree: `{{replay_worktree_path}}`
+- Conflicted paths:
+{{conflicted_paths}}
+
+## Background
+
+{{background_context}}
+
+## Replay Context
+
+Retry context:
+{{retry_context}}
+
+Supervisor notes:
+{{supervisor_notes}}
+
+## Goal
+
+Reapply the intended shared behavior on top of current trunk semantics.
+
+## Hard Rules
+
+- Only resolve Class B shared infra / shared test conflicts.
+- Do not cherry-pick blindly.
+- Do not continue unrelated parent-task implementation.
+- Keep the replay isolated to the replay worktree.
+- Emit the paths whose behavior was replayed so the supervisor can consume them
+  explicitly.
+
+## Required Final Output
+
+Write one replay report as JSON to:
+
+- `{{report_path}}`
+
+The replay report JSON must include:
+
+- `status`
+- `summary`
+- `retry_context`
+- `shared_fix_commit`
+- `replayed_paths`
+
+After writing the JSON report, print exactly one terminal line:
+
+`REPORT_READY: {{report_path}}`

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Render parallel-worktree-orchestrator status snapshots."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+ACTIVE_STATUSES = {"running", "repair_in_progress", "resolution_in_progress"}
+ATTENTION_STATUSES = {"blocked", "semantic_replay_required", "failed"}
+READY_STATUSES = {"ready_to_merge"}
+DONE_STATUSES = {"merged", "complete"}
+
+
+def _load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _task_items(manifest: dict, state: dict) -> list[dict]:
+    state_tasks = state.get("tasks", {})
+    items = []
+    for task in manifest.get("tasks", []):
+        task_state = state_tasks.get(task["id"], {})
+        status = str(task_state.get("status") or "pending")
+        items.append(
+            {
+                "id": task["id"],
+                "semantic_name": task_state.get("semantic_name") or task.get("semantic_name", ""),
+                "title": task.get("title", ""),
+                "status": status,
+                "ralph_task_count": len(task.get("ralph_tasks", [])),
+                "current_ralph_task": task_state.get("current_ralph_task"),
+                "summary": task_state.get("summary"),
+                "resolution_case_id": task_state.get("resolution_case_id"),
+                "resolution_attempt_count": task_state.get("resolution_attempt_count", 0),
+            }
+        )
+    return items
+
+
+def _render_markdown(snapshot: dict) -> str:
+    lines = [
+        "# Status Snapshot",
+        "",
+        f"Generated: `{snapshot['generated_at']}`",
+        f"Project: `{snapshot['project']}`",
+        f"Progress: `{snapshot['completed_tasks']}/{snapshot['total_tasks']}` parent tasks done",
+        "",
+        "## Counts",
+    ]
+    for key, value in sorted(snapshot["counts"].items()):
+        lines.append(f"- `{key}`: {value}")
+
+    def add_section(title: str, items: list[dict]) -> None:
+        lines.append("")
+        lines.append(f"## {title}")
+        if not items:
+            lines.append("- None")
+            return
+        for item in items:
+            line = f"- `{item['id']}` `{item.get('semantic_name') or 'unnamed'}` `{item['status']}` {item['title']}"
+            current = item.get("current_ralph_task")
+            if current:
+                line += f" (current Ralph task: `{current}`)"
+            resolution_case_id = item.get("resolution_case_id")
+            if resolution_case_id:
+                line += (
+                    f" (resolution case: `{resolution_case_id}`, "
+                    f"attempts: `{item.get('resolution_attempt_count', 0)}`)"
+                )
+            lines.append(line)
+
+    add_section("Active Tasks", snapshot["active_tasks"])
+    add_section("Attention", snapshot["attention_tasks"])
+    add_section("Ready To Merge", snapshot["ready_tasks"])
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--json-out", required=True, type=Path)
+    parser.add_argument("--md-out", required=True, type=Path)
+    args = parser.parse_args()
+
+    manifest = _load_json(args.manifest)
+    state = _load_json(args.state)
+    items = _task_items(manifest, state)
+
+    counts = Counter(item["status"] for item in items)
+    snapshot = {
+        "generated_at": _utc_now(),
+        "project": manifest.get("project", "unknown"),
+        "total_tasks": len(items),
+        "completed_tasks": sum(1 for item in items if item["status"] in DONE_STATUSES),
+        "counts": dict(counts),
+        "active_tasks": [item for item in items if item["status"] in ACTIVE_STATUSES],
+        "attention_tasks": [item for item in items if item["status"] in ATTENTION_STATUSES],
+        "ready_tasks": [item for item in items if item["status"] in READY_STATUSES],
+    }
+
+    args.json_out.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    args.md_out.write_text(_render_markdown(snapshot), encoding="utf-8")
+    print(
+        f"Rendered status snapshot for {snapshot['project']}: "
+        f"{snapshot['completed_tasks']}/{snapshot['total_tasks']} done"
+    )
+
+
+if __name__ == "__main__":
+    main()
