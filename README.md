@@ -239,8 +239,8 @@ The shipped scripts use the Python standard library only. The runtime assumes th
 ## Repository Contents
 
 - [`SKILL.md`](./SKILL.md): the full operating contract, escalation policy, and workflow rules.
-- [`assets/`](./assets/): manifest, versioned-spec, freeze-artifact, and prompt templates shipped with the skill.
-- [`scripts/`](./scripts/): bootstrap, validation, rendering, routing, cleanup, and tmux session helpers.
+- [`assets/`](./assets/): manifest, versioned-spec, freeze-artifact, and prompt templates shipped with the skill, including upstream `plan_review` and `criteria_alignment` modes.
+- [`scripts/`](./scripts/): bootstrap, validation, rendering, lifecycle management, routing, cleanup, and tmux session helpers.
 - [`references/`](./references/): focused documentation for plan decomposition, runtime usage, agent invocation, merge policy, and supervisor behavior.
 
 ## Further Reading
