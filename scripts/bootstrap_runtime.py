@@ -106,7 +106,9 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "completed_ralph_tasks": [],
         "current_prompt_path": "",
         "last_report_path": "",
+        "last_report_mtime_ns": 0,
         "last_parent_report_path": "",
+        "last_parent_report_mtime_ns": 0,
         "last_attempt": {
             "summary": "",
             "validation": [],
@@ -124,14 +126,22 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "resolution_attempt_count": 0,
         "resolution_attempts": [],
         "last_resolution_report_path": "",
+        "last_resolution_report_mtime_ns": 0,
         "spec_status": DEFAULT_SPEC_STATUS,
         "spec_version": DEFAULT_SPEC_VERSION,
         "frozen_spec_path": str(spec_path),
         "spec_invalidated_reason": "",
         "resolution_scope": "execution",
         "last_validator_report_path": "",
+        "last_validator_report_mtime_ns": 0,
         "last_validator_outcome": "",
         "inconclusive_count": 0,
+        "validator_pending": False,
+        "pending_commit": "",
+        "candidate_actions": [],
+        "supervisor_updates_pending": [],
+        "ralph_commits": {},
+        "parent_ready_to_merge": False,
     }
 
 

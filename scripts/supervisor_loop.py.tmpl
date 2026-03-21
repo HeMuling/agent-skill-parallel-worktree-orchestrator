@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -207,6 +208,291 @@ def request_supervisor_decision(
     return prompt_info
 
 
+def _report_path(task_id: str, name: str) -> Path:
+    return RUNTIME_ROOT / "reports" / task_id / name
+
+
+def _worker_report_path(task_id: str, ralph_task_id: str) -> Path:
+    return _report_path(task_id, f"{ralph_task_id}.json")
+
+
+def _validator_report_path(task_id: str, ralph_task_id: str) -> Path:
+    return _report_path(task_id, f"{ralph_task_id}.validator.json")
+
+
+def _parent_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "parent.json")
+
+
+def _path_mtime_ns(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def _current_ralph_id(manifest: dict, state: dict, task_id: str) -> str:
+    task_state = state["tasks"][task_id]
+    current = str(task_state.get("current_ralph_task") or "").strip()
+    if current:
+        return current
+    task = _task_manifest(manifest, task_id)
+    completed = set(task_state.get("completed_ralph_tasks") or [])
+    for ralph_task in task.get("ralph_tasks", []):
+        if ralph_task["id"] not in completed:
+            return str(ralph_task["id"])
+    return str(task["ralph_tasks"][-1]["id"])
+
+
+def _next_ralph_id(manifest: dict, state: dict, task_id: str, current_ralph_id: str) -> str | None:
+    task = _task_manifest(manifest, task_id)
+    seen_current = False
+    completed = set(state["tasks"][task_id].get("completed_ralph_tasks") or [])
+    for ralph_task in task.get("ralph_tasks", []):
+        ralph_id = str(ralph_task["id"])
+        if not seen_current:
+            seen_current = ralph_id == current_ralph_id
+            continue
+        if ralph_id not in completed:
+            return ralph_id
+    return None
+
+
+def _task_dependencies_satisfied(task: dict, state: dict) -> bool:
+    for dep_id in task.get("dependsOn", []):
+        dep_status = str(state.get("tasks", {}).get(dep_id, {}).get("status") or "pending")
+        if dep_status not in {"merged", "complete"}:
+            return False
+    return True
+
+
+def _read_json_if_exists(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _recommended_route(manifest: dict, task_state: dict, validator_report: dict) -> str:
+    explicit = str(validator_report.get("recommended_route") or "").strip()
+    if explicit:
+        return explicit
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
+        json.dump(task_state, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        task_state_path = Path(handle.name)
+    try:
+        cmd = [
+            "python3",
+            str(SCRIPTS_DIR / "route_repair.py"),
+            "--manifest",
+            str(MANIFEST_PATH),
+            "--task-state",
+            str(task_state_path),
+        ]
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as validator_handle:
+            json.dump(validator_report, validator_handle, ensure_ascii=False, indent=2)
+            validator_handle.write("\n")
+            validator_path = Path(validator_handle.name)
+        try:
+            cmd.extend(["--validator-report", str(validator_path)])
+            result = _run_json(cmd)
+            return str(result.get("next_action") or "").strip() or "no_action"
+        finally:
+            validator_path.unlink(missing_ok=True)
+    finally:
+        task_state_path.unlink(missing_ok=True)
+
+
+def consume_worker_report(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    current_ralph_id = _current_ralph_id(manifest, state, task_id)
+    path = _worker_report_path(task_id, current_ralph_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    summary = str(report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["last_report_path"] = str(path)
+    task_state["last_report_mtime_ns"] = mtime_ns
+    task_state["summary"] = summary
+    task_state["last_attempt"] = {
+        "summary": summary,
+        "validation": report.get("validation") or [],
+    }
+    task_state["needs_shared_fix"] = bool(report.get("needs_shared_fix"))
+    task_state["blocker_summary"] = str(report.get("blocker_summary") or summary).strip()
+    task_state["pending_commit"] = str(report.get("commit") or "").strip()
+    task_state["supervisor_updates_pending"] = report.get("supervisor_updates") or []
+    task_state["validator_pending"] = True
+    if str(task_state.get("status") or "pending") == "pending":
+        task_state["status"] = "running"
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "ralph_task_id": current_ralph_id,
+        "summary": summary,
+    }
+
+
+def consume_parent_report(state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    path = _parent_report_path(task_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_parent_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    task_state["last_parent_report_path"] = str(path)
+    task_state["last_parent_report_mtime_ns"] = mtime_ns
+    if str(report.get("summary") or "").strip():
+        task_state["summary"] = str(report.get("summary")).strip()
+    task_state["parent_ready_to_merge"] = bool(report.get("ready_to_merge"))
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "ready_to_merge": task_state["parent_ready_to_merge"],
+    }
+
+
+def _mark_ralph_passed(manifest: dict, state: dict, task_id: str, current_ralph_id: str) -> None:
+    task_state = state["tasks"][task_id]
+    completed = task_state.setdefault("completed_ralph_tasks", [])
+    if current_ralph_id not in completed:
+        completed.append(current_ralph_id)
+    commit = str(task_state.get("pending_commit") or "").strip()
+    if commit:
+        ralph_commits = task_state.setdefault("ralph_commits", {})
+        ralph_commits[current_ralph_id] = commit
+    task_state["pending_commit"] = ""
+    task_state["needs_shared_fix"] = False
+    task_state["blocker_summary"] = ""
+    task_state["candidate_actions"] = []
+    task_state["supervisor_updates_pending"] = []
+    task_state["validator_pending"] = False
+    task_state["inconclusive_count"] = 0
+    next_ralph_id = _next_ralph_id(manifest, state, task_id, current_ralph_id)
+    if next_ralph_id:
+        task_state["current_ralph_task"] = next_ralph_id
+        task_state["status"] = "running"
+        return
+    parent_report = _read_json_if_exists(_parent_report_path(task_id)) or {}
+    task_state["parent_ready_to_merge"] = bool(parent_report.get("ready_to_merge", True))
+    task_state["status"] = "ready_to_merge"
+
+
+def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator_report: dict, route: str) -> None:
+    task_state = state["tasks"][task_id]
+    summary = str(validator_report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["summary"] = summary
+    task_state["blocker_summary"] = summary
+    task_state["candidate_actions"] = [route] if route else []
+    task_state["validator_pending"] = False
+
+    if route == "launch_resolution":
+        if str(validator_report.get("failure_scope") or "").strip().lower() == "structural":
+            task_state["resolution_scope"] = "spec"
+        if str(task_state.get("spec_status") or "") == "invalidated":
+            task_state["resolution_scope"] = "spec"
+        if _allow_manual_review(manifest):
+            task_state["status"] = "blocked"
+            return
+        queue_resolution(manifest, state, task_id)
+        return
+
+    if route == "launch_semantic_replay":
+        task_state["status"] = "semantic_replay_required"
+        return
+
+    if route == "launch_repair":
+        task_state["status"] = "repair_in_progress"
+        return
+
+    if route == "require_fresh_worktree":
+        task_state["status"] = "blocked"
+        task_state["candidate_actions"] = [route, "user_confirmation_required"]
+        return
+
+    if route in {"gather_evidence", "retry_local"}:
+        task_state["status"] = "blocked"
+        return
+
+    task_state["status"] = "blocked"
+
+
+def consume_validator_report(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    current_ralph_id = _current_ralph_id(manifest, state, task_id)
+    path = _validator_report_path(task_id, current_ralph_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_validator_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    outcome = str(report.get("outcome") or "").strip().lower()
+    summary = str(report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["last_validator_report_path"] = str(path)
+    task_state["last_validator_report_mtime_ns"] = mtime_ns
+    task_state["last_validator_outcome"] = outcome
+    task_state["summary"] = summary
+
+    if outcome == "passed":
+        _mark_ralph_passed(manifest, state, task_id, current_ralph_id)
+        return {
+            "task_id": task_id,
+            "consumed": True,
+            "report_path": str(path),
+            "outcome": outcome,
+            "advanced": True,
+        }
+
+    if outcome == "inconclusive":
+        task_state["inconclusive_count"] = int(task_state.get("inconclusive_count") or 0) + 1
+    else:
+        task_state["inconclusive_count"] = 0
+
+    if outcome == "invalidated":
+        task_state["spec_status"] = "invalidated"
+        triggered = report.get("triggered_rejections") or []
+        if isinstance(triggered, list) and triggered:
+            task_state["spec_invalidated_reason"] = "; ".join(str(item).strip() for item in triggered if str(item).strip())
+        else:
+            task_state["spec_invalidated_reason"] = summary
+
+    route = _recommended_route(manifest, task_state, report)
+    _apply_validation_route(manifest, state, task_id, report, route)
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "outcome": outcome,
+        "route": route,
+        "advanced": False,
+    }
+
+
+def _refresh_task_status_from_dependencies(manifest: dict, state: dict, task_id: str) -> None:
+    task = _task_manifest(manifest, task_id)
+    task_state = state["tasks"][task_id]
+    status = str(task_state.get("status") or "pending")
+    if status != "pending":
+        return
+    if _task_dependencies_satisfied(task, state):
+        task_state["status"] = "running"
+
+
 def _stable_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -325,8 +611,13 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
     if not path.exists():
         return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
 
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_resolution_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
     report = json.loads(path.read_text(encoding="utf-8"))
     task_state["last_resolution_report_path"] = str(path)
+    task_state["last_resolution_report_mtime_ns"] = mtime_ns
     task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
     task_state["resolution_scope"] = str(report.get("resolution_scope") or task_state.get("resolution_scope") or "execution")
     attempts = task_state.setdefault("resolution_attempts", [])
@@ -404,6 +695,9 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("resolution_session", names["resolution_session"])
         task_state.setdefault("current_prompt_path", "")
         task_state.setdefault("last_report_path", "")
+        task_state.setdefault("last_report_mtime_ns", 0)
+        task_state.setdefault("last_parent_report_path", "")
+        task_state.setdefault("last_parent_report_mtime_ns", 0)
         task_state.setdefault("branch", names["branch"])
         task_state.setdefault("repair_branch", names["repair_branch"])
         task_state.setdefault("replay_branch", names["replay_branch"])
@@ -414,14 +708,22 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("resolution_attempt_count", 0)
         task_state.setdefault("resolution_attempts", [])
         task_state.setdefault("last_resolution_report_path", "")
+        task_state.setdefault("last_resolution_report_mtime_ns", 0)
         task_state.setdefault("spec_status", "frozen")
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
         task_state.setdefault("spec_invalidated_reason", "")
         task_state.setdefault("resolution_scope", "execution")
         task_state.setdefault("last_validator_report_path", "")
+        task_state.setdefault("last_validator_report_mtime_ns", 0)
         task_state.setdefault("last_validator_outcome", "")
         task_state.setdefault("inconclusive_count", 0)
+        task_state.setdefault("validator_pending", False)
+        task_state.setdefault("pending_commit", "")
+        task_state.setdefault("candidate_actions", [])
+        task_state.setdefault("supervisor_updates_pending", [])
+        task_state.setdefault("ralph_commits", {})
+        task_state.setdefault("parent_ready_to_merge", False)
     state.setdefault("repo_root_dirty", False)
     state["updated_at"] = _utc_now()
 
@@ -429,16 +731,24 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
 def heartbeat(manifest: dict, state: dict) -> None:
     ensure_state_defaults(manifest, state)
     ensure_supervisor_session(manifest, state)
-    # Fill in repo-specific worker polling and status ingestion here.
-    # Typical pattern:
-    # - call render_task_prompt(...) when a task needs a new worker / repair / replay turn
-    # - call ensure_task_session(...) for the target mode
-    # - call push_prompt(...) with the rendered prompt path
-    # - call request_supervisor_decision(...) when scheduler / merge / replay routing
-    #   needs an AI decision report
-    # - if a decision would normally return manual_review and allow_manual_review
-    #   is false, call queue_resolution(...) instead
-    # - once a resolution report exists, call consume_resolution_report(...)
+    for task in manifest.get("tasks", []):
+        _refresh_task_status_from_dependencies(manifest, state, task["id"])
+        consume_worker_report(manifest, state, task["id"])
+        consume_parent_report(state, task["id"])
+        consume_validator_report(manifest, state, task["id"])
+        resolution_result = consume_resolution_report(state, task["id"])
+        if resolution_result.get("consumed") and resolution_result.get("resolved"):
+            task_state = state["tasks"][task["id"]]
+            route = str(resolution_result.get("recommended_action") or "").strip()
+            task_state["candidate_actions"] = [route] if route else []
+            if route == "launch_repair":
+                task_state["status"] = "repair_in_progress"
+            elif route == "launch_semantic_replay":
+                task_state["status"] = "semantic_replay_required"
+            elif route == "require_fresh_worktree":
+                task_state["status"] = "blocked"
+            else:
+                task_state["status"] = "blocked"
 
 
 def route_merges(manifest: dict, state: dict) -> None:
@@ -455,6 +765,9 @@ def render_prompts(manifest: dict, state: dict) -> None:
     for task in manifest.get("tasks", []):
         task_state = state.get("tasks", {}).get(task["id"], {})
         status = str(task_state.get("status") or "pending")
+        if bool(task_state.get("validator_pending")):
+            render_task_prompt(task["id"], "validator")
+            continue
         if status in {"running", "failed", "pending"}:
             render_task_prompt(task["id"], "worker")
         elif status == "blocked":
