@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze a new versioned task spec from a proposal artifact."""
+"""Manage draft, alignment, and frozen task-spec artifacts."""
 
 from __future__ import annotations
 
@@ -8,10 +8,15 @@ import json
 from pathlib import Path
 
 from spec_contract import (
+    build_criteria_alignment_artifact,
     build_freeze_artifact,
+    build_plan_review_artifact,
+    criteria_alignment_artifact_path,
+    draft_spec_path,
     load_effective_task_spec,
     merge_task_spec,
     next_spec_version,
+    plan_review_artifact_path,
 )
 
 
@@ -33,25 +38,53 @@ def _proposal_payload(path: Path) -> dict:
     return payload
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True, type=Path)
-    parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--task-id", required=True)
-    parser.add_argument("--proposal", required=True, type=Path)
-    parser.add_argument("--summary", required=True)
-    parser.add_argument("--review-artifact-path", action="append", default=[])
-    parser.add_argument("--user-confirmed", action="store_true")
-    args = parser.parse_args()
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+
+def _clean_strings(items: list[object]) -> list[str]:
+    values: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        text = str(item or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        values.append(text)
+    return values
+
+
+def _base_context(args: argparse.Namespace) -> tuple[dict, dict, dict, dict, Path]:
     manifest = _load_json(args.manifest)
     state = _load_json(args.state)
     task = _find_task(manifest, args.task_id)
     task_state = state.get("tasks", {}).get(args.task_id, {})
     runtime_root = Path(manifest.get("workdir") or args.manifest.parent)
+    return manifest, state, task, task_state, runtime_root
 
+
+def _review_artifact_paths(args: argparse.Namespace) -> list[str]:
+    return _clean_strings(list(args.review_artifact_path or []))
+
+
+def _open_questions(args: argparse.Namespace) -> list[str]:
+    return _clean_strings(list(args.open_question or []))
+
+
+def _proposal(args: argparse.Namespace) -> dict:
+    if args.proposal is None:
+        return {}
+    return _proposal_payload(args.proposal)
+
+
+def _freeze(args: argparse.Namespace) -> dict:
+    if args.proposal is None:
+        raise SystemExit("--proposal is required when --mode=freeze")
+
+    manifest, state, task, task_state, runtime_root = _base_context(args)
     base_spec = load_effective_task_spec(task, task_state, runtime_root)
-    proposal = _proposal_payload(args.proposal)
+    proposal = _proposal(args)
     current_version = str(task_state.get("spec_version") or base_spec.get("spec_version") or "")
     new_version = next_spec_version(current_version)
     spec = merge_task_spec(base_spec, proposal, spec_version=new_version, spec_status="frozen")
@@ -63,32 +96,109 @@ def main() -> None:
     if spec_path.exists() or freeze_path.exists():
         raise SystemExit(f"Refusing to overwrite existing spec artifacts for {new_version}")
 
-    spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json(spec_path, spec)
     freeze_artifact = build_freeze_artifact(
         task,
         spec,
         spec_path,
-        review_artifact_paths=args.review_artifact_path,
+        review_artifact_paths=_review_artifact_paths(args),
         user_confirmed=args.user_confirmed,
         summary=args.summary,
     )
-    freeze_path.write_text(json.dumps(freeze_artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json(freeze_path, freeze_artifact)
+    return {
+        "task_id": args.task_id,
+        "mode": "freeze",
+        "spec_status": "frozen",
+        "spec_version": new_version,
+        "spec_path": str(spec_path),
+        "freeze_artifact_path": str(freeze_path),
+        "user_confirmed": freeze_artifact["user_confirmed"],
+        "confirmed_at": freeze_artifact["confirmed_at"],
+        "review_artifact_paths": freeze_artifact["review_artifact_paths"],
+    }
 
-    print(
-        json.dumps(
-            {
-                "task_id": args.task_id,
-                "spec_version": new_version,
-                "spec_path": str(spec_path),
-                "freeze_artifact_path": str(freeze_path),
-                "user_confirmed": freeze_artifact["user_confirmed"],
-                "confirmed_at": freeze_artifact["confirmed_at"],
-                "review_artifact_paths": freeze_artifact["review_artifact_paths"],
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+
+def _reopen(args: argparse.Namespace, *, target_status: str) -> dict:
+    manifest, state, task, task_state, runtime_root = _base_context(args)
+    base_spec = load_effective_task_spec(task, task_state, runtime_root)
+    base_spec_version = str(task_state.get("spec_version") or base_spec.get("spec_version") or "")
+    draft_spec = merge_task_spec(
+        base_spec,
+        _proposal(args),
+        spec_version=base_spec_version,
+        spec_status=target_status,
     )
+
+    draft_path = draft_spec_path(runtime_root, args.task_id)
+    _write_json(draft_path, draft_spec)
+
+    if target_status == "alignment_pending":
+        artifact_path = criteria_alignment_artifact_path(runtime_root, args.task_id)
+        artifact = build_criteria_alignment_artifact(
+            task,
+            draft_spec,
+            draft_path,
+            base_spec_version=base_spec_version,
+            summary=args.summary,
+            source_artifact_paths=_review_artifact_paths(args),
+            open_questions=_open_questions(args),
+        )
+    else:
+        artifact_path = plan_review_artifact_path(runtime_root, args.task_id)
+        artifact = build_plan_review_artifact(
+            task,
+            draft_spec,
+            draft_path,
+            base_spec_version=base_spec_version,
+            summary=args.summary,
+            source_artifact_paths=_review_artifact_paths(args),
+            invalidated_reason=args.invalidated_reason,
+            open_questions=_open_questions(args),
+            boundary_reconsidered=args.boundary_reconsidered,
+        )
+    _write_json(artifact_path, artifact)
+    return {
+        "task_id": args.task_id,
+        "mode": args.mode,
+        "spec_status": target_status,
+        "spec_version": base_spec_version,
+        "draft_spec_path": str(draft_path),
+        "artifact_path": str(artifact_path),
+        "artifact_kind": artifact["artifact_kind"],
+        "summary": artifact["summary"],
+        "source_artifact_paths": artifact["source_artifact_paths"],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--mode",
+        choices=["freeze", "reopen_alignment", "reopen_draft"],
+        default="freeze",
+        help="freeze a new version, reopen to alignment_pending, or reopen to draft",
+    )
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--proposal", type=Path)
+    parser.add_argument("--summary", required=True)
+    parser.add_argument("--review-artifact-path", action="append", default=[])
+    parser.add_argument("--user-confirmed", action="store_true")
+    parser.add_argument("--open-question", action="append", default=[])
+    parser.add_argument("--invalidated-reason", default="")
+    parser.add_argument("--boundary-reconsidered", action="store_true")
+    args = parser.parse_args()
+
+    if args.mode == "freeze":
+        result = _freeze(args)
+    elif args.mode == "reopen_alignment":
+        result = _reopen(args, target_status="alignment_pending")
+    else:
+        result = _reopen(args, target_status="draft")
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

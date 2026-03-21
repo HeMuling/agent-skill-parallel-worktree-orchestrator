@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 
 DEFAULT_SPEC_VERSION = "v0001"
 DEFAULT_SPEC_STATUS = "frozen"
+DRAFT_SPEC_FILENAME = "draft.json"
 SPEC_STATUSES = {"draft", "alignment_pending", "frozen", "invalidated"}
 ALLOWED_RISK_LEVELS = {"low", "medium", "high"}
 ALLOWED_ASSESSMENT_CONFIDENCE = {"low", "medium", "high"}
@@ -46,6 +48,22 @@ def _string_list(items: object) -> list[str]:
     if not isinstance(items, list):
         return []
     return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _dedupe_strings(items: list[object]) -> list[str]:
+    seen: set[str] = set()
+    values: list[str] = []
+    for item in items:
+        text = str(item or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        values.append(text)
+    return values
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _require_string(value: object, label: str) -> str:
@@ -186,8 +204,85 @@ def build_freeze_artifact(
     }
 
 
+def draft_spec_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "specs" / task_id / DRAFT_SPEC_FILENAME
+
+
 def freeze_artifact_path(runtime_root: Path, task_id: str, spec_version: str) -> Path:
     return runtime_root / "specs" / task_id / f"{_normalize_spec_version(spec_version)}.freeze.json"
+
+
+def plan_review_artifact_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / "plan_review.json"
+
+
+def criteria_alignment_artifact_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / "criteria_alignment.json"
+
+
+def build_plan_review_artifact(
+    task: dict,
+    draft_spec: dict,
+    draft_path: Path,
+    *,
+    base_spec_version: str,
+    summary: str,
+    source_artifact_paths: list[str] | None = None,
+    invalidated_reason: str = "",
+    open_questions: list[str] | None = None,
+    boundary_reconsidered: bool = False,
+) -> dict:
+    return {
+        "artifact_kind": "plan_review",
+        "task_id": str(task["id"]),
+        "title": str(task.get("title") or draft_spec.get("title") or ""),
+        "base_spec_version": _normalize_spec_version(base_spec_version),
+        "draft_spec_path": str(draft_path),
+        "summary": str(summary or "").strip(),
+        "invalidated_reason": str(invalidated_reason or "").strip(),
+        "boundary_reconsidered": bool(boundary_reconsidered),
+        "source_artifact_paths": _dedupe_strings(source_artifact_paths or []),
+        "open_questions": _dedupe_strings(open_questions or []),
+        "generated_at": _utc_now(),
+    }
+
+
+def build_criteria_alignment_artifact(
+    task: dict,
+    draft_spec: dict,
+    draft_path: Path,
+    *,
+    base_spec_version: str,
+    summary: str,
+    source_artifact_paths: list[str] | None = None,
+    open_questions: list[str] | None = None,
+) -> dict:
+    risk = draft_spec.get("risk") or {}
+    return {
+        "artifact_kind": "criteria_alignment",
+        "task_id": str(task["id"]),
+        "title": str(task.get("title") or draft_spec.get("title") or ""),
+        "base_spec_version": _normalize_spec_version(base_spec_version),
+        "draft_spec_path": str(draft_path),
+        "summary": str(summary or "").strip(),
+        "source_artifact_paths": _dedupe_strings(source_artifact_paths or []),
+        "risk": {
+            "risk_level": str(risk.get("risk_level") or "medium"),
+            "tripwire_sensitive": bool(risk.get("tripwire_sensitive")),
+            "assessment_confidence": str(risk.get("assessment_confidence") or "medium"),
+            "risk_drivers": _string_list(risk.get("risk_drivers")),
+            "required_controls": _string_list(risk.get("required_controls")),
+        },
+        "acceptance_criteria": _string_list(draft_spec.get("acceptance_criteria")),
+        "rejection_criteria": _string_list(draft_spec.get("rejection_criteria")),
+        "review_checklist": normalize_review_checklist(draft_spec.get("review_checklist") or []),
+        "evidence_required": _string_list(draft_spec.get("evidence_required")),
+        "non_goals": _string_list(draft_spec.get("non_goals")),
+        "assumptions": _string_list(draft_spec.get("assumptions")),
+        "remediation_policy": dict(draft_spec.get("remediation_policy") or {}),
+        "open_questions": _dedupe_strings(open_questions or []),
+        "generated_at": _utc_now(),
+    }
 
 
 def load_freeze_artifact(task: dict, task_state: dict | None, runtime_root: Path) -> dict:

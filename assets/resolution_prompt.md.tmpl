@@ -17,6 +17,9 @@ manual review.
 - Attempt: `{{resolution_attempt_index}} / {{resolution_attempt_budget}}`
 - Manual review allowed: `{{allow_manual_review}}`
 - Parent task worktree (reused by resolution): `{{worktree_path}}`
+- Draft spec path: `{{draft_spec_path}}`
+- Criteria alignment artifact path: `{{criteria_alignment_path}}`
+- Plan review artifact path: `{{plan_review_path}}`
 - Blocker summary: `{{blocker_summary}}`
 - Latest validator outcome: `{{latest_validator_outcome}}`
 
@@ -52,6 +55,10 @@ manual review.
 - If `allow_manual_review` is `false`, do not return `manual_review` as the only
   final action.
 - Reuse prior attempt history. Do not blindly repeat the same unresolved path.
+- If the issue is criteria ambiguity without invalidating task boundaries, prefer
+  `recommended_route = reopen_alignment`.
+- If the issue invalidates task boundaries, dependencies, or merge surface,
+  prefer `recommended_route = reopen_draft`.
 
 ## Required Final Output
 
@@ -80,7 +87,8 @@ proposal JSON to:
 
 The proposal may be a partial task-spec patch or a full task-spec-shaped JSON
 document, but it must describe the new frozen contract the supervisor should
-materialize next. In that case the resolution report must also include:
+materialize next, or the draft/alignment contract the supervisor should reopen
+next. In that case the resolution report must also include:
 
 - `proposed_spec_changes_path`
 

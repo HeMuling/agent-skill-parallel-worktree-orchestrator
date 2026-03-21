@@ -39,6 +39,7 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "spec_status": task_state.get("spec_status", "unknown"),
                 "spec_version": task_state.get("spec_version", "unknown"),
                 "spec_user_confirmed": bool(task_state.get("spec_user_confirmed", False)),
+                "draft_spec_path": task_state.get("draft_spec_path", ""),
                 "last_validator_outcome": task_state.get("last_validator_outcome", ""),
                 "ralph_task_count": len(task.get("ralph_tasks", [])),
                 "current_ralph_task": task_state.get("current_ralph_task"),
@@ -76,8 +77,10 @@ def _render_markdown(snapshot: dict) -> str:
                 f"`{item['status']}` {item['title']} "
                 f"(spec `{item.get('spec_version') or 'unknown'}` / `{item.get('spec_status') or 'unknown'}`)"
             )
-            if not item.get("spec_user_confirmed", False):
+            if item.get("spec_status") == "frozen" and not item.get("spec_user_confirmed", False):
                 line += " (awaiting user confirmation)"
+            elif item.get("spec_status") in {"draft", "alignment_pending"} and item.get("draft_spec_path"):
+                line += " (draft spec prepared)"
             current = item.get("current_ralph_task")
             if current:
                 line += f" (current Ralph task: `{current}`)"

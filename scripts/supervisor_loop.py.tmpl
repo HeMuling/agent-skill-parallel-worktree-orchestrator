@@ -266,6 +266,18 @@ def _freeze_artifact_path(task_id: str, spec_version: str) -> Path:
     return RUNTIME_ROOT / "specs" / task_id / f"{spec_version}.freeze.json"
 
 
+def _draft_spec_path(task_id: str) -> Path:
+    return RUNTIME_ROOT / "specs" / task_id / "draft.json"
+
+
+def _plan_review_artifact_path(task_id: str) -> Path:
+    return _report_path(task_id, "plan_review.json")
+
+
+def _criteria_alignment_artifact_path(task_id: str) -> Path:
+    return _report_path(task_id, "criteria_alignment.json")
+
+
 def _path_mtime_ns(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -493,6 +505,18 @@ def _read_json_if_exists(path: Path) -> dict | None:
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _dedupe_strings(values: list[object]) -> list[str]:
+    seen: set[str] = set()
+    items: list[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        items.append(text)
+    return items
 
 
 def _sync_spec_confirmation_state(manifest: dict, state: dict, task_id: str) -> None:
@@ -758,6 +782,118 @@ def _reset_execution_state(
         task_state["resolution_scope"] = "execution"
 
 
+def _review_artifact_paths(task_state: dict, *extra_paths: str) -> list[str]:
+    return _dedupe_strings(
+        [
+            task_state.get("last_plan_review_artifact_path"),
+            task_state.get("last_criteria_alignment_artifact_path"),
+            task_state.get("last_validator_report_path"),
+            *extra_paths,
+        ]
+    )
+
+
+def _remaining_blockers(report: dict) -> list[str]:
+    value = report.get("remaining_blockers")
+    if isinstance(value, list):
+        return _dedupe_strings(value)
+    return _dedupe_strings([value])
+
+
+def _reopen_task_spec(
+    manifest: dict,
+    state: dict,
+    task_id: str,
+    report: dict,
+    report_path: str,
+    *,
+    mode: str,
+) -> dict:
+    task_state = state["tasks"][task_id]
+    summary = str(report.get("summary") or task_state.get("summary") or "").strip()
+    proposal_path = str(report.get("proposed_spec_changes_path") or "").strip()
+    if not proposal_path:
+        task_state["status"] = "blocked"
+        task_state["summary"] = "Spec resolution passed without proposed_spec_changes_path"
+        task_state["candidate_actions"] = ["rewrite_resolution_report"]
+        return {
+            "task_id": task_id,
+            "reopened": False,
+            "reason": "missing_proposed_spec_changes_path",
+        }
+
+    save_state(state)
+    cmd = [
+        "python3",
+        str(SCRIPTS_DIR / "manage_task_spec.py"),
+        "--mode",
+        mode,
+        "--manifest",
+        str(MANIFEST_PATH),
+        "--state",
+        str(STATE_PATH),
+        "--task-id",
+        task_id,
+        "--proposal",
+        proposal_path,
+        "--summary",
+        summary or "Spec reopened for further review",
+    ]
+    for artifact_path in _review_artifact_paths(task_state, report_path):
+        cmd.extend(["--review-artifact-path", artifact_path])
+    for question in _remaining_blockers(report):
+        cmd.extend(["--open-question", question])
+    if mode == "reopen_draft":
+        invalidated_reason = str(task_state.get("spec_invalidated_reason") or summary).strip()
+        if invalidated_reason:
+            cmd.extend(["--invalidated-reason", invalidated_reason])
+        cmd.append("--boundary-reconsidered")
+
+    reopen_result: dict
+    try:
+        reopen_result = _run_json(cmd)
+    except subprocess.CalledProcessError as exc:
+        task_state["status"] = "blocked"
+        task_state["summary"] = exc.stderr.strip() or exc.stdout.strip() or "Spec reopen failed"
+        task_state["candidate_actions"] = ["rewrite_spec_proposal"]
+        return {
+            "task_id": task_id,
+            "reopened": False,
+            "reason": "reopen_failed",
+        }
+
+    target_status = str(reopen_result.get("spec_status") or "").strip() or (
+        "draft" if mode == "reopen_draft" else "alignment_pending"
+    )
+    task_state["spec_status"] = target_status
+    task_state["draft_spec_path"] = str(reopen_result.get("draft_spec_path") or _draft_spec_path(task_id))
+    if target_status == "draft":
+        task_state["last_plan_review_artifact_path"] = str(
+            reopen_result.get("artifact_path") or _plan_review_artifact_path(task_id)
+        )
+        task_state["last_criteria_alignment_artifact_path"] = ""
+    else:
+        task_state["last_criteria_alignment_artifact_path"] = str(
+            reopen_result.get("artifact_path") or _criteria_alignment_artifact_path(task_id)
+        )
+        task_state["spec_invalidated_reason"] = ""
+    task_state["confirmation_required"] = False
+    task_state["confirmation_reason"] = ""
+    _reset_execution_state(manifest, state, task_id, reset_progress=True, clear_resolution=True)
+    task_state["status"] = "blocked"
+    task_state["summary"] = summary or (
+        "Spec reopened to draft" if target_status == "draft" else "Spec reopened for criteria alignment"
+    )
+    task_state["candidate_actions"] = ["review_plan_draft"] if target_status == "draft" else ["align_criteria"]
+    return {
+        "task_id": task_id,
+        "reopened": True,
+        "spec_status": target_status,
+        "draft_spec_path": task_state["draft_spec_path"],
+        "artifact_path": str(reopen_result.get("artifact_path") or ""),
+    }
+
+
 def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, source: str, reason: str) -> dict:
     task_state = state["tasks"][task_id]
     canonical_names = _task_names(manifest, task_id)
@@ -907,12 +1043,9 @@ def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, 
         proposal_path,
         "--summary",
         str(report.get("summary") or "Spec resolution completed"),
-        "--review-artifact-path",
-        report_path,
     ]
-    validator_report_path = str(task_state.get("last_validator_report_path") or "").strip()
-    if validator_report_path:
-        cmd.extend(["--review-artifact-path", validator_report_path])
+    for artifact_path in _review_artifact_paths(task_state, report_path):
+        cmd.extend(["--review-artifact-path", artifact_path])
     freeze_result: dict
     try:
         freeze_result = _run_json(cmd)
@@ -929,6 +1062,7 @@ def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, 
     task_state["spec_status"] = "frozen"
     task_state["spec_version"] = str(freeze_result.get("spec_version") or task_state.get("spec_version") or "")
     task_state["frozen_spec_path"] = str(freeze_result.get("spec_path") or task_state.get("frozen_spec_path") or "")
+    task_state["draft_spec_path"] = ""
     task_state["last_freeze_artifact_path"] = str(
         freeze_result.get("freeze_artifact_path") or task_state.get("last_freeze_artifact_path") or ""
     )
@@ -1290,13 +1424,18 @@ def _refresh_task_status_from_dependencies(manifest: dict, state: dict, task_id:
 def _dispatch_mode(task_state: dict) -> str | None:
     if bool(task_state.get("confirmation_required")):
         return None
+    status = str(task_state.get("status") or "").strip()
+    spec_status = str(task_state.get("spec_status") or "").strip()
+    if spec_status in {"draft", "alignment_pending", "invalidated"}:
+        if status == "resolution_in_progress":
+            return "resolution"
+        return None
     if bool(task_state.get("validator_pending")):
         return "validator"
-    status = str(task_state.get("status") or "").strip()
     if status in {"running", "failed"}:
         return "worker"
     if status == "blocked":
-        if str(task_state.get("spec_status") or "").strip() in {"alignment_pending", "invalidated"}:
+        if spec_status in {"draft", "alignment_pending", "invalidated"}:
             return None
         if str(task_state.get("resolution_scope") or "").strip() == "spec":
             return None
@@ -2006,7 +2145,10 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("spec_status", "frozen")
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
+        task_state.setdefault("draft_spec_path", "")
         task_state.setdefault("last_freeze_artifact_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.freeze.json"))
+        task_state.setdefault("last_plan_review_artifact_path", "")
+        task_state.setdefault("last_criteria_alignment_artifact_path", "")
         task_state.setdefault("spec_user_confirmed", False)
         task_state.setdefault("confirmation_required", True)
         task_state.setdefault("confirmation_reason", "initial_frozen_spec")
@@ -2051,15 +2193,48 @@ def heartbeat(manifest: dict, state: dict) -> None:
         task_state = state["tasks"][task["id"]]
         if bool(task_state.get("confirmation_required")):
             continue
-        consume_worker_report(manifest, state, task["id"])
-        consume_parent_report(manifest, state, task["id"])
-        consume_validator_report(manifest, state, task["id"])
-        resolution_result = consume_resolution_report(state, task["id"])
+        status = str(task_state.get("status") or "").strip()
+        spec_status = str(task_state.get("spec_status") or "").strip()
+        resolution_active = status == "resolution_in_progress" or bool(task_state.get("resolution_case_id"))
+        if spec_status not in {"draft", "alignment_pending", "invalidated"}:
+            consume_worker_report(manifest, state, task["id"])
+            consume_parent_report(manifest, state, task["id"])
+            consume_validator_report(manifest, state, task["id"])
+        resolution_result = consume_resolution_report(state, task["id"]) if resolution_active else {"consumed": False}
         consume_supervisor_decision_report(manifest, state, task["id"])
         if resolution_result.get("consumed") and resolution_result.get("resolved"):
             task_state = state["tasks"][task["id"]]
             report = resolution_result.get("report") or {}
+            route = str(resolution_result.get("recommended_action") or "").strip()
             if str(report.get("resolution_scope") or task_state.get("resolution_scope") or "").strip() == "spec":
+                if route == "reopen_draft":
+                    reopen_result = _reopen_task_spec(
+                        manifest,
+                        state,
+                        task["id"],
+                        report,
+                        str(resolution_result.get("report_path") or ""),
+                        mode="reopen_draft",
+                    )
+                    if not reopen_result.get("reopened"):
+                        continue
+                    _sync_spec_confirmation_state(manifest, state, task["id"])
+                    _enforce_confirmation_gate(manifest, state, task["id"])
+                    continue
+                if route == "reopen_alignment":
+                    reopen_result = _reopen_task_spec(
+                        manifest,
+                        state,
+                        task["id"],
+                        report,
+                        str(resolution_result.get("report_path") or ""),
+                        mode="reopen_alignment",
+                    )
+                    if not reopen_result.get("reopened"):
+                        continue
+                    _sync_spec_confirmation_state(manifest, state, task["id"])
+                    _enforce_confirmation_gate(manifest, state, task["id"])
+                    continue
                 freeze_result = freeze_task_spec_from_resolution(
                     manifest,
                     state,
@@ -2069,7 +2244,6 @@ def heartbeat(manifest: dict, state: dict) -> None:
                 )
                 if not freeze_result.get("frozen"):
                     continue
-            route = str(resolution_result.get("recommended_action") or "").strip()
             task_state["candidate_actions"] = [route] if route else []
             if route == "launch_repair":
                 task_state["status"] = "repair_in_progress"
@@ -2097,6 +2271,8 @@ def route_merges(manifest: dict, state: dict) -> None:
     for task in manifest.get("tasks", []):
         task_state = state["tasks"][task["id"]]
         if bool(task_state.get("confirmation_required")):
+            continue
+        if str(task_state.get("spec_status") or "").strip() != "frozen":
             continue
         status = str(task_state.get("status") or "")
         if status == "ready_to_merge":

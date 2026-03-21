@@ -60,6 +60,7 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
    - classify them with `.orchestrator/scripts/classify_merge_conflicts.py`;
    - route the next action with `.orchestrator/scripts/route_repair.py`.
    - if conflict classification or supervisor routing would become `manual_review` while `supervisor.allow_manual_review=false`, render and launch a resolution prompt instead.
+   - if a spec-scoped resolution should not freeze immediately, let it return `recommended_route = reopen_alignment` or `recommended_route = reopen_draft`; the supervisor will materialize `.orchestrator/reports/<task-id>/criteria_alignment.json` or `.orchestrator/reports/<task-id>/plan_review.json`, plus `.orchestrator/specs/<task-id>/draft.json`, and keep execution blocked until the spec lifecycle moves forward again.
    - if scheduler / merge / replay routing needs AI judgment, render a supervisor decision prompt with `.orchestrator/scripts/render_supervisor_prompt.py` and send it to the `orch-supervisor` session.
 8. After each heartbeat cycle, refresh prompts and snapshots:
 
@@ -92,6 +93,10 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 - `.orchestrator/manifest.json` is the single source of truth for `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, and `supervisor.allow_manual_review`.
 - Worker and supervisor prompts should consume the current frozen spec from `.orchestrator/specs/<task-id>/vNNNN.json`, not ad hoc copies of criteria.
 - Bootstrap-generated manifest task fields act as seed data for the initial frozen spec. Once the spec exists, treat the versioned spec as the execution-time authority.
+- `.orchestrator/scripts/manage_task_spec.py` now owns three lifecycle operations:
+  - `--mode freeze` to mint `vNNNN.json` plus `vNNNN.freeze.json`;
+  - `--mode reopen_alignment` to materialize `criteria_alignment.json` and refresh `draft.json`;
+  - `--mode reopen_draft` to materialize `plan_review.json` and refresh `draft.json`.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
 - `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.
