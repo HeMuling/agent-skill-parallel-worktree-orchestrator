@@ -44,6 +44,67 @@ def run_git(repo_root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+def bootstrap_manifest_payload(runtime_root: Path) -> dict:
+    return {
+        "project": "demo",
+        "repo": "example/demo",
+        "base_branch": "main",
+        "workdir": str(runtime_root),
+        "supervisor": {
+            "interval_seconds": 30,
+            "max_parallel_tasks": 2,
+            "allow_manual_review": False,
+            "status_snapshot": True,
+            "notifications": True,
+        },
+        "file_classes": {
+            "class_a": ["notes/"],
+            "class_b": ["scripts/"],
+            "class_c": ["tests/"],
+        },
+        "merge_policy": {
+            "task_commit_policy": "one_commit_per_ralph_task",
+            "stale_branch_ttl_minutes": 120,
+            "dirty_repo_root": "defer",
+            "shared_doc_resolution": "supervisor_prefer",
+            "shared_infra_conflict": "semantic_replay",
+        },
+        "repair_policy": {
+            "task_local_retry_limit": 1,
+            "shared_fix_mode": "dedicated_repair_worktree",
+            "repair_consume_mode": "supervisor_required",
+        },
+        "tasks": [
+            {
+                "id": "t1",
+                "title": "Demo task",
+                "semantic_name": "demo-task",
+                "dependsOn": [],
+                "acceptance_criteria": ["Task is implemented"],
+                "rejection_criteria": ["Task changes unrelated subsystems"],
+                "review_checklist": [{"item": "Check behavior", "level": "required"}],
+                "evidence_required": ["Test output"],
+                "non_goals": ["Rewrite the whole system"],
+                "assumptions": ["Main branch is current"],
+                "remediation_policy": {"implementation_defect": "same_worktree_remediation_ralph"},
+                "risk_level": "medium",
+                "tripwire_sensitive": False,
+                "completion_criteria": ["Worktree is clean"],
+                "ralph_tasks": [
+                    {
+                        "id": "t1-r1",
+                        "title": "Implement demo task",
+                        "gates": ["tests"],
+                        "acceptance_criteria": ["Feature works"],
+                        "evidence_required": ["Passing test output"],
+                        "stop_conditions": ["Spec invalidated"],
+                    }
+                ],
+            }
+        ],
+    }
+
+
 class RouteRepairScriptTests(unittest.TestCase):
     def test_invalidated_structural_failure_launches_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -320,6 +381,27 @@ class MergeSurfaceScriptTests(unittest.TestCase):
 
         self.assertEqual(result["aligned_paths"], [])
         self.assertEqual(result["conflicted_paths"], ["notes/shared.md"])
+
+
+class BootstrapRuntimeScriptTests(unittest.TestCase):
+    def test_bootstrap_places_default_roles_root_under_runtime_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            runtime_root = tmp / ".orchestrator"
+            manifest = tmp / "manifest.json"
+            write_json(manifest, bootstrap_manifest_payload(runtime_root))
+
+            result = run_script("bootstrap_runtime.py", "--manifest", manifest)
+
+            expected_roles_root = runtime_root / "orchestrator_roles"
+            self.assertEqual(result["roles_root"], str(expected_roles_root))
+            self.assertTrue(expected_roles_root.exists())
+            self.assertTrue((expected_roles_root / "professional").exists())
+            self.assertTrue((expected_roles_root / "functional").exists())
+            self.assertTrue(result["role_files_updated"])
+            self.assertTrue(
+                all(Path(path).is_relative_to(expected_roles_root) for path in result["role_files_updated"])
+            )
 
 
 class ConfirmationScriptTests(unittest.TestCase):

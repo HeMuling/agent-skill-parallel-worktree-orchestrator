@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Role-selection helpers for orchestrator prompts and repo-stable role files."""
+"""Role-selection helpers for orchestrator prompts and runtime-local role files."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def resolve_roles_root(manifest: dict, runtime_root: Path) -> Path:
     repo_root = runtime_root.parent
     explicit = str(manifest.get("roles_root") or "").strip()
     if not explicit:
-        return repo_root / DEFAULT_ROLES_ROOT
+        return runtime_root / DEFAULT_ROLES_ROOT
     path = Path(explicit)
     if path.is_absolute():
         return path

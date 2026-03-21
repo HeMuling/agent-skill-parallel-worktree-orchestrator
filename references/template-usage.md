@@ -155,7 +155,7 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 - The minimal user-facing operator flow is documented in
   [`operator-human-gates.md`](operator-human-gates.md). Use that flow before
   inventing repo-specific notification glue.
-- Bootstrap materializes repo-stable role files under `roles_root` and every rendered stage prompt now carries the resolved `professional_role + functional_role` bundle plus role file paths.
+- Bootstrap materializes runtime-local role files under `.orchestrator/orchestrator_roles` by default, or under an explicit `roles_root` override, and every rendered stage prompt now carries the resolved `professional_role + functional_role` bundle plus role file paths.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
 - `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.
