@@ -473,6 +473,22 @@ def merge_task_spec(
     return validate_task_spec(merged)
 
 
+def _load_task_spec_from_candidates(task: dict, task_state: dict | None, candidates: list[Path]) -> dict:
+    state = task_state or {}
+    spec_status = str(state.get("spec_status") or DEFAULT_SPEC_STATUS).strip() or DEFAULT_SPEC_STATUS
+    for path in candidates:
+        if path.exists():
+            spec = validate_task_spec(json.loads(path.read_text(encoding="utf-8")))
+            spec.setdefault("spec_version", path.stem)
+            spec.setdefault("spec_status", spec_status)
+            spec.setdefault("_path", str(path))
+            return spec
+
+    spec = validate_task_spec(build_task_spec(task))
+    spec["_path"] = ""
+    return spec
+
+
 def load_effective_task_spec(task: dict, task_state: dict | None, runtime_root: Path) -> dict:
     state = task_state or {}
     candidates: list[Path] = []
@@ -483,18 +499,27 @@ def load_effective_task_spec(task: dict, task_state: dict | None, runtime_root: 
     spec_version = str(state.get("spec_version") or DEFAULT_SPEC_VERSION).strip() or DEFAULT_SPEC_VERSION
     candidates.append(runtime_root / "specs" / str(task["id"]) / f"{spec_version}.json")
     candidates.append(runtime_root / "specs" / str(task["id"]) / f"{DEFAULT_SPEC_VERSION}.json")
+    return _load_task_spec_from_candidates(task, task_state, candidates)
 
-    for path in candidates:
-        if path.exists():
-            spec = validate_task_spec(json.loads(path.read_text(encoding="utf-8")))
-            spec.setdefault("spec_version", path.stem)
-            spec.setdefault("spec_status", str(state.get("spec_status") or DEFAULT_SPEC_STATUS))
-            spec.setdefault("_path", str(path))
-            return spec
 
-    spec = validate_task_spec(build_task_spec(task))
-    spec["_path"] = ""
-    return spec
+def load_working_task_spec(task: dict, task_state: dict | None, runtime_root: Path) -> dict:
+    state = task_state or {}
+    candidates: list[Path] = []
+    spec_status = str(state.get("spec_status") or "").strip().lower()
+    if spec_status in {"draft", "alignment_pending"}:
+        explicit_draft_path = str(state.get("draft_spec_path") or "").strip()
+        if explicit_draft_path:
+            candidates.append(Path(explicit_draft_path))
+        candidates.append(draft_spec_path(runtime_root, str(task["id"])))
+    candidates.extend(
+        [
+            Path(str(state.get("frozen_spec_path") or "").strip()) if str(state.get("frozen_spec_path") or "").strip() else None,
+            runtime_root / "specs" / str(task["id"]) / f"{str(state.get('spec_version') or DEFAULT_SPEC_VERSION).strip() or DEFAULT_SPEC_VERSION}.json",
+            runtime_root / "specs" / str(task["id"]) / f"{DEFAULT_SPEC_VERSION}.json",
+        ]
+    )
+    filtered = [path for path in candidates if path is not None]
+    return _load_task_spec_from_candidates(task, task_state, filtered)
 
 
 def find_ralph_spec(task_spec: dict, ralph_id: str) -> dict:

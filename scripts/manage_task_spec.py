@@ -13,7 +13,7 @@ from spec_contract import (
     build_plan_review_artifact,
     criteria_alignment_artifact_path,
     draft_spec_path,
-    load_effective_task_spec,
+    load_working_task_spec,
     merge_task_spec,
     next_spec_version,
     plan_review_artifact_path,
@@ -83,7 +83,7 @@ def _freeze(args: argparse.Namespace) -> dict:
         raise SystemExit("--proposal is required when --mode=freeze")
 
     manifest, state, task, task_state, runtime_root = _base_context(args)
-    base_spec = load_effective_task_spec(task, task_state, runtime_root)
+    base_spec = load_working_task_spec(task, task_state, runtime_root)
     proposal = _proposal(args)
     current_version = str(task_state.get("spec_version") or base_spec.get("spec_version") or "")
     new_version = next_spec_version(current_version)
@@ -121,7 +121,7 @@ def _freeze(args: argparse.Namespace) -> dict:
 
 def _reopen(args: argparse.Namespace, *, target_status: str) -> dict:
     manifest, state, task, task_state, runtime_root = _base_context(args)
-    base_spec = load_effective_task_spec(task, task_state, runtime_root)
+    base_spec = load_working_task_spec(task, task_state, runtime_root)
     base_spec_version = str(task_state.get("spec_version") or base_spec.get("spec_version") or "")
     draft_spec = merge_task_spec(
         base_spec,
