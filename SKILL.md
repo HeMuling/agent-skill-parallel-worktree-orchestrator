@@ -188,6 +188,7 @@ Scripts in [`scripts/`](scripts/) provide:
 - [`bootstrap_runtime.py`](scripts/bootstrap_runtime.py): create the standard `.orchestrator/` runtime root, materialize local scripts/templates, render `supervisor_loop.py`, and initialize `runtime-state.json`.
 - [`validate_manifest.py`](scripts/validate_manifest.py): validate parent-task, Ralph-task, file-class, merge-policy, and repair-policy structure.
 - [`validate_report.py`](scripts/validate_report.py): validate worker / parent / validator / repair / replay / resolution / supervisor JSON reports before the supervisor consumes them.
+- [`apply_supervisor_updates.py`](scripts/apply_supervisor_updates.py): apply structured Class A shared-doc updates on the integration surface and record a supervisor-owned commit.
 - [`classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py): classify conflicted paths as Class A/B/C and recommend `auto_resolve_doc`, `semantic_replay`, `normal_merge`, or `defer_dirty_root`.
 - [`route_repair.py`](scripts/route_repair.py): choose the next repair action from task state, repair report, and repo-root cleanliness.
 - [`render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py): render a supervisor decision prompt and decision report path under `.orchestrator/prompts/supervisor/` and `.orchestrator/reports/supervisor/`.

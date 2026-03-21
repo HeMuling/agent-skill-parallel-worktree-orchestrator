@@ -140,6 +140,15 @@ If you also write the parent task report, that JSON must include:
 - `completed_ralph_tasks`
 - `ralph_commits`
 
+If `supervisor_updates` is non-empty, each item must include:
+
+- `update_id`
+- `target_path`
+- `operation = append_markdown | replace_text`
+- `summary`
+- `content` for `append_markdown`
+- `match_text` and `replacement_text` for `replace_text`
+
 If and only if the Ralph task is complete and validated, create exactly one
 formal commit for it.
 

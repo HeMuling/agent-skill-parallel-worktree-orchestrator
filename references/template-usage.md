@@ -56,6 +56,7 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 7. On a block:
    - gather conflicted paths from `git merge-tree`, `git diff`, or an existing report;
    - validate worker / parent / validator / repair / replay / resolution / supervisor JSON with `.orchestrator/scripts/validate_report.py` before consuming it into runtime state;
+   - if workers returned `supervisor_updates`, apply them with `.orchestrator/scripts/apply_supervisor_updates.py` before merge;
    - classify them with `.orchestrator/scripts/classify_merge_conflicts.py`;
    - route the next action with `.orchestrator/scripts/route_repair.py`.
    - if conflict classification or supervisor routing would become `manual_review` while `supervisor.allow_manual_review=false`, render and launch a resolution prompt instead.

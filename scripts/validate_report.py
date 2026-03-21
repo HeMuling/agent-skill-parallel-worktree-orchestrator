@@ -22,6 +22,7 @@ VALIDATOR_FAILURE_SCOPES = {"local", "structural"}
 REPAIR_STATUSES = {"ready_to_retry", "needs_semantic_replay", "failed"}
 REPLAY_STATUSES = {"ready_to_retry", "failed"}
 RESOLUTION_SCOPES = {"execution", "spec"}
+SUPERVISOR_UPDATE_OPERATIONS = {"append_markdown", "replace_text"}
 
 
 def _parse_bool(value: str) -> bool:
@@ -137,6 +138,44 @@ def _require_list(report: dict, key: str, errors: list[str]) -> list:
     return value
 
 
+def _validate_supervisor_updates(updates: list, errors: list[str]) -> None:
+    seen_ids: set[str] = set()
+    for index, item in enumerate(updates):
+        if not isinstance(item, dict):
+            errors.append(f"supervisor_updates[{index}] must be an object")
+            continue
+        update_id = item.get("update_id")
+        if not isinstance(update_id, str) or not update_id.strip():
+            errors.append(f"supervisor_updates[{index}].update_id must be a non-empty string")
+        elif update_id.strip() in seen_ids:
+            errors.append(f"duplicate supervisor_updates.update_id: {update_id.strip()}")
+        else:
+            seen_ids.add(update_id.strip())
+        target_path = item.get("target_path")
+        if not isinstance(target_path, str) or not target_path.strip():
+            errors.append(f"supervisor_updates[{index}].target_path must be a non-empty string")
+        operation = item.get("operation")
+        if not isinstance(operation, str) or operation.strip() not in SUPERVISOR_UPDATE_OPERATIONS:
+            errors.append(
+                f"supervisor_updates[{index}].operation must be one of {sorted(SUPERVISOR_UPDATE_OPERATIONS)}"
+            )
+            continue
+        summary = item.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            errors.append(f"supervisor_updates[{index}].summary must be a non-empty string")
+        if operation.strip() == "append_markdown":
+            content = item.get("content")
+            if not isinstance(content, str) or not content.strip():
+                errors.append(f"supervisor_updates[{index}].content must be a non-empty string")
+        else:
+            match_text = item.get("match_text")
+            if not isinstance(match_text, str) or not match_text:
+                errors.append(f"supervisor_updates[{index}].match_text must be a non-empty string")
+            replacement_text = item.get("replacement_text")
+            if not isinstance(replacement_text, str):
+                errors.append(f"supervisor_updates[{index}].replacement_text must be a string")
+
+
 def _match_expected(actual: str | int, expected: str | int | None, label: str, errors: list[str]) -> None:
     if expected is None:
         return
@@ -155,7 +194,8 @@ def _validate_worker(report: dict, args: argparse.Namespace, errors: list[str], 
     _require_string_list(report, "validation", errors)
     commit = _require_string(report, "commit", errors, allow_empty=True)
     needs_shared_fix = _require_bool(report, "needs_shared_fix", errors)
-    _require_list(report, "supervisor_updates", errors)
+    supervisor_updates = _require_list(report, "supervisor_updates", errors)
+    _validate_supervisor_updates(supervisor_updates, errors)
     if status in {"completed", "validated", "committed"} and not commit:
         warnings.append("worker report for a completed Ralph task should include a commit hash")
     if needs_shared_fix is True and commit:

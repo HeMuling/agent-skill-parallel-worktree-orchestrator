@@ -247,6 +247,10 @@ def _replay_report_path(task_id: str) -> Path:
     return _report_path(task_id, "semantic_replay.json")
 
 
+def _supervisor_apply_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "supervisor_updates.apply.json")
+
+
 def _path_mtime_ns(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -299,7 +303,14 @@ def _refresh_repo_root_dirty(state: dict) -> None:
     if result.returncode != 0:
         state["repo_root_dirty"] = False
         return
-    state["repo_root_dirty"] = bool(result.stdout.strip())
+    dirty = False
+    for line in result.stdout.splitlines():
+        path = line[3:] if len(line) > 3 else ""
+        if path == ".orchestrator" or path.startswith(".orchestrator/"):
+            continue
+        dirty = True
+        break
+    state["repo_root_dirty"] = dirty
 
 
 def _git(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -1220,6 +1231,56 @@ def _request_task_supervisor_decision(
         candidate_actions_path.unlink(missing_ok=True)
 
 
+def apply_supervisor_updates(manifest: dict, state: dict) -> None:
+    if state.get("repo_root_dirty"):
+        return None
+    for task in manifest.get("tasks", []):
+        task_state = state["tasks"][task["id"]]
+        updates = task_state.get("supervisor_updates_pending") or []
+        if not updates:
+            continue
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
+            json.dump(updates, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            updates_path = Path(handle.name)
+        try:
+            result = _run_json(
+                [
+                    "python3",
+                    str(SCRIPTS_DIR / "apply_supervisor_updates.py"),
+                    "--manifest",
+                    str(MANIFEST_PATH),
+                    "--repo-root",
+                    str(_repo_root()),
+                    "--task-id",
+                    task["id"],
+                    "--updates-file",
+                    str(updates_path),
+                    "--result-path",
+                    str(_supervisor_apply_report_path(task["id"])),
+                ]
+            )
+        except subprocess.CalledProcessError as exc:
+            task_state["status"] = "blocked"
+            task_state["summary"] = f"Failed to apply supervisor updates: {exc.stderr.strip() or exc}"
+            task_state["candidate_actions"] = ["rewrite_supervisor_updates"]
+            continue
+        finally:
+            updates_path.unlink(missing_ok=True)
+
+        task_state["last_supervisor_apply_path"] = str(result.get("result_path") or _supervisor_apply_report_path(task["id"]))
+        if str(result.get("commit") or "").strip():
+            task_state["last_supervisor_apply_commit"] = str(result["commit"]).strip()
+        task_state["summary"] = str(
+            task_state.get("summary")
+            or f"Applied {len(result.get('applied_update_ids') or [])} supervisor updates"
+        ).strip()
+        task_state["candidate_actions"] = []
+        task_state["supervisor_updates_pending"] = []
+    _refresh_repo_root_dirty(state)
+    return None
+
+
 def ensure_state_defaults(manifest: dict, state: dict) -> None:
     tasks = state.setdefault("tasks", {})
     state.setdefault("supervisor_session", "orch-supervisor")
@@ -1280,6 +1341,8 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("pending_commit", "")
         task_state.setdefault("candidate_actions", [])
         task_state.setdefault("supervisor_updates_pending", [])
+        task_state.setdefault("last_supervisor_apply_path", "")
+        task_state.setdefault("last_supervisor_apply_commit", "")
         task_state.setdefault("ralph_commits", {})
         task_state.setdefault("parent_ready_to_merge", False)
         task_state.setdefault("merged_at", "")
@@ -1324,6 +1387,8 @@ def route_merges(manifest: dict, state: dict) -> None:
         status = str(task_state.get("status") or "")
         if status == "ready_to_merge":
             if not bool(task_state.get("parent_ready_to_merge")):
+                continue
+            if task_state.get("supervisor_updates_pending"):
                 continue
             preflight = _merge_preflight(manifest, state, task["id"])
             task_state["conflicted_paths"] = preflight.get("conflicted_paths") or []
@@ -1425,6 +1490,8 @@ def run_once() -> None:
     manifest = load_manifest()
     state = load_state()
     heartbeat(manifest, state)
+    save_state(state)
+    apply_supervisor_updates(manifest, state)
     save_state(state)
     render_prompts(manifest, state)
     save_state(state)
