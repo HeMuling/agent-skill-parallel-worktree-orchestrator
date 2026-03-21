@@ -81,6 +81,8 @@ def main() -> None:
                 "spec_version": new_version,
                 "spec_path": str(spec_path),
                 "freeze_artifact_path": str(freeze_path),
+                "user_confirmed": freeze_artifact["user_confirmed"],
+                "confirmed_at": freeze_artifact["confirmed_at"],
                 "review_artifact_paths": freeze_artifact["review_artifact_paths"],
             },
             ensure_ascii=False,

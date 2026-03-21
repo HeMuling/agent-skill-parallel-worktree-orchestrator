@@ -262,6 +262,10 @@ def _fresh_worktree_report_path(task_id: str) -> Path:
     return _report_path(task_id, "fresh_worktree.json")
 
 
+def _freeze_artifact_path(task_id: str, spec_version: str) -> Path:
+    return RUNTIME_ROOT / "specs" / task_id / f"{spec_version}.freeze.json"
+
+
 def _path_mtime_ns(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -489,6 +493,80 @@ def _read_json_if_exists(path: Path) -> dict | None:
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _sync_spec_confirmation_state(manifest: dict, state: dict, task_id: str) -> None:
+    task_state = state["tasks"][task_id]
+    spec_version = str(task_state.get("spec_version") or "v0001").strip() or "v0001"
+    candidates: list[Path] = []
+    explicit = str(task_state.get("last_freeze_artifact_path") or "").strip()
+    if explicit:
+        candidates.append(Path(explicit))
+    candidates.append(_freeze_artifact_path(task_id, spec_version))
+
+    freeze_artifact = None
+    for path in candidates:
+        if path.exists():
+            freeze_artifact = _read_json_if_exists(path)
+            if isinstance(freeze_artifact, dict):
+                freeze_artifact["_path"] = str(path)
+                break
+    if not isinstance(freeze_artifact, dict):
+        freeze_artifact = {
+            "user_confirmed": False,
+            "confirmed_at": "",
+            "confirmation_note": "",
+            "_path": "",
+        }
+
+    confirmed = bool(freeze_artifact.get("user_confirmed"))
+    task_state["spec_user_confirmed"] = confirmed
+    if str(freeze_artifact.get("_path") or "").strip():
+        task_state["last_freeze_artifact_path"] = str(freeze_artifact["_path"]).strip()
+    task_state["last_confirmation_at"] = str(freeze_artifact.get("confirmed_at") or task_state.get("last_confirmation_at") or "").strip()
+    task_state["last_confirmation_note"] = str(
+        freeze_artifact.get("confirmation_note") or task_state.get("last_confirmation_note") or ""
+    ).strip()
+    task_state["confirmation_required"] = str(task_state.get("spec_status") or "").strip() == "frozen" and not confirmed
+    if confirmed:
+        task_state["confirmation_reason"] = ""
+    elif not str(task_state.get("confirmation_reason") or "").strip():
+        task_state["confirmation_reason"] = "initial_frozen_spec"
+
+
+def _confirmation_gate_summary(task_state: dict) -> str:
+    reason = str(task_state.get("confirmation_reason") or "").strip()
+    if reason == "initial_frozen_spec":
+        return "Frozen spec awaits initial user confirmation"
+    if reason == "refrozen_spec_requires_confirmation":
+        return "Refrozen spec awaits renewed user confirmation"
+    if reason:
+        return f"Frozen spec awaits user confirmation: {reason}"
+    return "Frozen spec awaits user confirmation"
+
+
+def _enforce_confirmation_gate(manifest: dict, state: dict, task_id: str) -> None:
+    task = _task_manifest(manifest, task_id)
+    task_state = state["tasks"][task_id]
+    status = str(task_state.get("status") or "pending")
+    if status in {"merged", "complete", "failed"}:
+        return
+    if str(task_state.get("spec_status") or "").strip() != "frozen":
+        return
+    if bool(task_state.get("confirmation_required")):
+        task_state["status"] = "blocked"
+        task_state["summary"] = _confirmation_gate_summary(task_state)
+        task_state["candidate_actions"] = ["confirm_frozen_spec"]
+        return
+
+    if status == "blocked" and task_state.get("candidate_actions") == ["confirm_frozen_spec"]:
+        task_state["candidate_actions"] = []
+        if _task_dependencies_satisfied(task, state):
+            task_state["status"] = "running"
+        else:
+            task_state["status"] = "pending"
+        if task_state.get("summary") == _confirmation_gate_summary(task_state):
+            task_state["summary"] = ""
 
 
 def _validate_report(
@@ -854,15 +932,28 @@ def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, 
     task_state["last_freeze_artifact_path"] = str(
         freeze_result.get("freeze_artifact_path") or task_state.get("last_freeze_artifact_path") or ""
     )
+    task_state["spec_user_confirmed"] = bool(freeze_result.get("user_confirmed"))
+    task_state["confirmation_required"] = not task_state["spec_user_confirmed"]
+    task_state["confirmation_reason"] = (
+        "" if task_state["spec_user_confirmed"] else "refrozen_spec_requires_confirmation"
+    )
+    task_state["last_confirmation_at"] = str(freeze_result.get("confirmed_at") or "")
+    task_state["last_confirmation_note"] = ""
     task_state["spec_invalidated_reason"] = ""
     _reset_execution_state(manifest, state, task_id, reset_progress=True, clear_resolution=True)
-    task_state["summary"] = str(report.get("summary") or f"Froze new spec {task_state['spec_version']}").strip()
+    if task_state["confirmation_required"]:
+        task_state["status"] = "blocked"
+        task_state["summary"] = _confirmation_gate_summary(task_state)
+        task_state["candidate_actions"] = ["confirm_frozen_spec"]
+    else:
+        task_state["summary"] = str(report.get("summary") or f"Froze new spec {task_state['spec_version']}").strip()
     return {
         "task_id": task_id,
         "frozen": True,
         "spec_version": task_state["spec_version"],
         "spec_path": task_state["frozen_spec_path"],
         "freeze_artifact_path": task_state["last_freeze_artifact_path"],
+        "user_confirmed": task_state["spec_user_confirmed"],
     }
 
 
@@ -1197,6 +1288,8 @@ def _refresh_task_status_from_dependencies(manifest: dict, state: dict, task_id:
 
 
 def _dispatch_mode(task_state: dict) -> str | None:
+    if bool(task_state.get("confirmation_required")):
+        return None
     if bool(task_state.get("validator_pending")):
         return "validator"
     status = str(task_state.get("status") or "").strip()
@@ -1914,6 +2007,11 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
         task_state.setdefault("last_freeze_artifact_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.freeze.json"))
+        task_state.setdefault("spec_user_confirmed", False)
+        task_state.setdefault("confirmation_required", True)
+        task_state.setdefault("confirmation_reason", "initial_frozen_spec")
+        task_state.setdefault("last_confirmation_at", "")
+        task_state.setdefault("last_confirmation_note", "")
         task_state.setdefault("spec_invalidated_reason", "")
         task_state.setdefault("resolution_scope", "execution")
         task_state.setdefault("last_validator_report_path", "")
@@ -1947,7 +2045,12 @@ def heartbeat(manifest: dict, state: dict) -> None:
     _refresh_repo_root_dirty(state)
     ensure_supervisor_session(manifest, state)
     for task in manifest.get("tasks", []):
+        _sync_spec_confirmation_state(manifest, state, task["id"])
         _refresh_task_status_from_dependencies(manifest, state, task["id"])
+        _enforce_confirmation_gate(manifest, state, task["id"])
+        task_state = state["tasks"][task["id"]]
+        if bool(task_state.get("confirmation_required")):
+            continue
         consume_worker_report(manifest, state, task["id"])
         consume_parent_report(manifest, state, task["id"])
         consume_validator_report(manifest, state, task["id"])
@@ -1984,6 +2087,8 @@ def heartbeat(manifest: dict, state: dict) -> None:
                 task_state["status"] = "running"
             else:
                 task_state["status"] = "blocked"
+        _sync_spec_confirmation_state(manifest, state, task["id"])
+        _enforce_confirmation_gate(manifest, state, task["id"])
 
 
 def route_merges(manifest: dict, state: dict) -> None:
@@ -1991,6 +2096,8 @@ def route_merges(manifest: dict, state: dict) -> None:
         return None
     for task in manifest.get("tasks", []):
         task_state = state["tasks"][task["id"]]
+        if bool(task_state.get("confirmation_required")):
+            continue
         status = str(task_state.get("status") or "")
         if status == "ready_to_merge":
             if not bool(task_state.get("parent_ready_to_merge")):

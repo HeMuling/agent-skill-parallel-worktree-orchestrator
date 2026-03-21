@@ -80,6 +80,7 @@ def _task_spec_summary(manifest: dict, task: dict | None, task_state: dict, runt
         f"spec_status: {task_state.get('spec_status') or task_spec.get('spec_status') or 'unknown'}",
         f"spec_version: {task_state.get('spec_version') or task_spec.get('spec_version') or 'unknown'}",
         f"frozen_spec_path: {task_state.get('frozen_spec_path') or task_spec.get('_path') or 'none'}",
+        f"spec_user_confirmed: {bool(task_state.get('spec_user_confirmed', False))}",
         f"risk_level: {risk.get('risk_level') or 'unknown'}",
         f"tripwire_sensitive: {bool(risk.get('tripwire_sensitive'))}",
         f"last_validator_outcome: {task_state.get('last_validator_outcome') or 'unknown'}",

@@ -161,6 +161,9 @@ def build_freeze_artifact(
     user_confirmed: bool = False,
     summary: str | None = None,
     resolved_open_questions: list[str] | None = None,
+    confirmed_at: str = "",
+    confirmation_source: str = "",
+    confirmation_note: str = "",
 ) -> dict:
     risk = spec.get("risk") or {}
     return {
@@ -172,11 +175,57 @@ def build_freeze_artifact(
         "risk_level": str(risk.get("risk_level") or "medium"),
         "tripwire_sensitive": bool(risk.get("tripwire_sensitive")),
         "user_confirmed": bool(user_confirmed),
+        "confirmed_at": str(confirmed_at).strip(),
+        "confirmation_source": str(confirmation_source).strip(),
+        "confirmation_note": str(confirmation_note).strip(),
         "summary": str(summary or "Bootstrap-generated initial frozen spec from manifest seed fields.").strip(),
         "resolved_open_questions": [
             str(item).strip() for item in resolved_open_questions or [] if str(item).strip()
         ],
         "carried_assumptions": _string_list(spec.get("assumptions")),
+    }
+
+
+def freeze_artifact_path(runtime_root: Path, task_id: str, spec_version: str) -> Path:
+    return runtime_root / "specs" / task_id / f"{_normalize_spec_version(spec_version)}.freeze.json"
+
+
+def load_freeze_artifact(task: dict, task_state: dict | None, runtime_root: Path) -> dict:
+    state = task_state or {}
+    candidates: list[Path] = []
+    explicit = str(state.get("last_freeze_artifact_path") or "").strip()
+    if explicit:
+        candidates.append(Path(explicit))
+    spec_version = str(state.get("spec_version") or DEFAULT_SPEC_VERSION).strip() or DEFAULT_SPEC_VERSION
+    candidates.append(freeze_artifact_path(runtime_root, str(task["id"]), spec_version))
+    candidates.append(freeze_artifact_path(runtime_root, str(task["id"]), DEFAULT_SPEC_VERSION))
+    for path in candidates:
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError(f"freeze artifact must be a JSON object: {path}")
+            payload.setdefault("artifact_kind", "spec_freeze")
+            payload.setdefault("task_id", str(task["id"]))
+            payload.setdefault("spec_version", spec_version)
+            payload.setdefault("frozen_spec_path", str(state.get("frozen_spec_path") or ""))
+            payload.setdefault("_path", str(path))
+            return payload
+    return {
+        "artifact_kind": "spec_freeze",
+        "task_id": str(task["id"]),
+        "spec_version": spec_version,
+        "frozen_spec_path": str(state.get("frozen_spec_path") or ""),
+        "review_artifact_paths": [],
+        "risk_level": "",
+        "tripwire_sensitive": False,
+        "user_confirmed": False,
+        "confirmed_at": "",
+        "confirmation_source": "",
+        "confirmation_note": "",
+        "summary": "",
+        "resolved_open_questions": [],
+        "carried_assumptions": [],
+        "_path": "",
     }
 
 
