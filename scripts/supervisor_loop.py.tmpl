@@ -2814,9 +2814,18 @@ def _apply_task_updates(task_state: dict, updates: dict) -> None:
     conflicted_paths = updates.get("conflicted_paths")
     if isinstance(conflicted_paths, list):
         task_state["conflicted_paths"] = [str(item) for item in conflicted_paths if str(item).strip()]
+    aligned_paths = updates.get("aligned_overlapping_paths")
+    if isinstance(aligned_paths, list):
+        task_state["aligned_overlapping_paths"] = [str(item) for item in aligned_paths if str(item).strip()]
     candidate_actions = updates.get("candidate_actions")
     if isinstance(candidate_actions, list):
         task_state["candidate_actions"] = [str(item) for item in candidate_actions if str(item).strip()]
+    pending_updates = updates.get("supervisor_updates_pending")
+    if isinstance(pending_updates, list):
+        task_state["supervisor_updates_pending"] = pending_updates
+    supervisor_updates = updates.get("supervisor_updates")
+    if isinstance(supervisor_updates, list):
+        task_state["supervisor_updates_pending"] = supervisor_updates
 
 
 def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str) -> dict:
@@ -2888,7 +2897,17 @@ def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str
             source="supervisor",
             summary=str(task_state.get("summary") or "").strip(),
         )
-    elif action in {"manual_review", "auto_resolve_doc"}:
+    elif action == "auto_resolve_doc":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
+        if task_state.get("supervisor_updates_pending"):
+            task_state["status"] = "ready_to_merge"
+            task_state["parent_ready_to_merge"] = True
+        else:
+            task_state["status"] = "blocked"
+            task_state["candidate_actions"] = ["rewrite_supervisor_updates"]
+            if not str(task_state.get("summary") or "").strip():
+                task_state["summary"] = "auto_resolve_doc requires supervisor_updates_pending"
+    elif action == "manual_review":
         _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         task_state["status"] = "blocked"
     return {
@@ -2933,6 +2952,34 @@ def _classify_conflicted_paths(manifest: dict, paths: list[str]) -> dict:
         conflicts_path.unlink(missing_ok=True)
 
 
+def _split_aligned_overlaps(branch: str, paths: list[str]) -> dict:
+    if not paths:
+        return {
+            "aligned_paths": [],
+            "conflicted_paths": [],
+        }
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".paths", delete=False) as handle:
+        handle.write("\n".join(paths) + "\n")
+        overlap_path = Path(handle.name)
+    try:
+        return _run_json(
+            [
+                "python3",
+                str(SCRIPTS_DIR / "merge_surface.py"),
+                "--repo-root",
+                str(_repo_root()),
+                "--left-ref",
+                "HEAD",
+                "--right-ref",
+                branch,
+                "--paths-file",
+                str(overlap_path),
+            ]
+        )
+    finally:
+        overlap_path.unlink(missing_ok=True)
+
+
 def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
     task_state = state["tasks"][task_id]
     branch = str(task_state.get("branch") or "").strip()
@@ -2975,7 +3022,7 @@ def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
     merge_base = merge_base_result.stdout.strip()
     changed_paths = _git_lines(["diff", "--name-only", f"{merge_base}..{branch}"])
     repo_paths = _git_lines(["diff", "--name-only", f"{merge_base}..HEAD"])
-    conflicted_paths = [path for path in changed_paths if path in set(repo_paths)]
+    overlapping_paths = [path for path in changed_paths if path in set(repo_paths)]
     if not changed_paths:
         return {
             "task_id": task_id,
@@ -2988,7 +3035,7 @@ def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
             "shared_conflict_class": "",
             "merge_base": merge_base,
         }
-    if not conflicted_paths:
+    if not overlapping_paths:
         return {
             "task_id": task_id,
             "allowed": True,
@@ -2996,6 +3043,23 @@ def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
             "summary": "Merge preflight found no overlapping changed paths; normal merge allowed",
             "changed_paths": changed_paths,
             "conflicted_paths": [],
+            "conflicts": [],
+            "shared_conflict_class": "",
+            "merge_base": merge_base,
+        }
+
+    overlap_split = _split_aligned_overlaps(branch, overlapping_paths)
+    aligned_overlapping_paths = overlap_split.get("aligned_paths") or []
+    conflicted_paths = overlap_split.get("conflicted_paths") or []
+    if not conflicted_paths:
+        return {
+            "task_id": task_id,
+            "allowed": True,
+            "action": "normal_merge",
+            "summary": "Merge preflight found overlapping paths, but the integration surface is already aligned",
+            "changed_paths": changed_paths,
+            "conflicted_paths": [],
+            "aligned_overlapping_paths": aligned_overlapping_paths,
             "conflicts": [],
             "shared_conflict_class": "",
             "merge_base": merge_base,
@@ -3018,6 +3082,7 @@ def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
         "summary": summary_by_action.get(overall_action, f"Merge preflight selected {overall_action}"),
         "changed_paths": changed_paths,
         "conflicted_paths": conflicted_paths,
+        "aligned_overlapping_paths": aligned_overlapping_paths,
         "conflicts": classification.get("conflicts") or [],
         "shared_conflict_class": shared_conflict_class,
         "merge_base": merge_base,
@@ -3262,6 +3327,7 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("repair_branch", names["repair_branch"])
         task_state.setdefault("replay_branch", names["replay_branch"])
         task_state.setdefault("conflicted_paths", [])
+        task_state.setdefault("aligned_overlapping_paths", [])
         task_state.setdefault("shared_conflict_class", "")
         task_state.setdefault("last_decision_id", "")
         task_state.setdefault("last_supervisor_report_path", "")
@@ -3491,6 +3557,7 @@ def route_merges(manifest: dict, state: dict) -> None:
                 continue
             preflight = _merge_preflight(manifest, state, task["id"])
             task_state["conflicted_paths"] = preflight.get("conflicted_paths") or []
+            task_state["aligned_overlapping_paths"] = preflight.get("aligned_overlapping_paths") or []
             task_state["shared_conflict_class"] = str(preflight.get("shared_conflict_class") or "")
             action = str(preflight.get("action") or "").strip()
             task_state["candidate_actions"] = [action] if action else []
@@ -3527,6 +3594,7 @@ def route_merges(manifest: dict, state: dict) -> None:
                             "merge_report_path": task_state.get("last_merge_report_path"),
                             "shared_conflict_class": task_state.get("shared_conflict_class"),
                             "conflicted_paths": task_state.get("conflicted_paths") or [],
+                            "aligned_overlapping_paths": task_state.get("aligned_overlapping_paths") or [],
                             "merge_commit": task_state.get("merge_commit") or "",
                         },
                     )
@@ -3545,6 +3613,7 @@ def route_merges(manifest: dict, state: dict) -> None:
                         "merge_base": preflight.get("merge_base"),
                         "shared_conflict_class": task_state.get("shared_conflict_class"),
                         "conflicted_paths": task_state.get("conflicted_paths") or [],
+                        "aligned_overlapping_paths": task_state.get("aligned_overlapping_paths") or [],
                         "conflicts": preflight.get("conflicts") or [],
                     },
                 )

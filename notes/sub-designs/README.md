@@ -40,5 +40,5 @@
 - `02`：核心 risk / criteria / validator contract 已实现；独立 reviewer 当前仍主要体现为 prompt / contract 级约束。
 - `03`：大部分已实现；当前采用 `taskization_commit -> freeze_spec` 的简化路径，没有单独 manifest commit artifact。
 - `04`：核心 role contract 已实现；supporting roles 当前仍以 prompt bundle 形式生效，而不是额外 runtime lane。
-- `05`：大部分已实现；本地 remediation 已有 first-class runtime artifact，当前主要剩余 `Class A auto_resolve_doc` 闭环。
+- `05`：核心已实现；本地 remediation 已有 first-class runtime artifact，`Class A auto_resolve_doc` 也已具备“已对齐 overlap 允许 merge”闭环。
 - `06`：规则层与最小 runtime gate 已落地；`manifest_review` 现已具备 repo-local packet / confirm / snapshot 汇总，但仍不包含额外通知基础设施。

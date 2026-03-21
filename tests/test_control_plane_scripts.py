@@ -32,6 +32,18 @@ def run_script(script_name: str, *args: object, parse_json: bool = True) -> Unio
     return json.loads(result.stdout)
 
 
+def run_git(repo_root: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
+    return result.stdout.strip()
+
+
 class RouteRepairScriptTests(unittest.TestCase):
     def test_invalidated_structural_failure_launches_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -234,6 +246,80 @@ class ClassifyMergeConflictsScriptTests(unittest.TestCase):
 
         self.assertEqual(result["overall_action"], "defer_dirty_root")
         self.assertTrue(result["repo_root_dirty"])
+
+
+class MergeSurfaceScriptTests(unittest.TestCase):
+    def _init_repo(self, repo_root: Path) -> None:
+        run_git(repo_root, "init")
+        run_git(repo_root, "config", "user.name", "Codex Test")
+        run_git(repo_root, "config", "user.email", "codex@example.com")
+        run_git(repo_root, "checkout", "-b", "main")
+
+    def test_merge_surface_marks_aligned_overlap_as_non_conflicting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir()
+            self._init_repo(repo)
+            doc_path = repo / "notes" / "shared.md"
+            doc_path.parent.mkdir(parents=True, exist_ok=True)
+            doc_path.write_text("base\n", encoding="utf-8")
+            run_git(repo, "add", "notes/shared.md")
+            run_git(repo, "commit", "-m", "base")
+
+            run_git(repo, "checkout", "-b", "feature")
+            doc_path.write_text("aligned update\n", encoding="utf-8")
+            run_git(repo, "commit", "-am", "feature update")
+
+            run_git(repo, "checkout", "main")
+            doc_path.write_text("aligned update\n", encoding="utf-8")
+            run_git(repo, "commit", "-am", "main update")
+
+            result = run_script(
+                "merge_surface.py",
+                "--repo-root",
+                repo,
+                "--left-ref",
+                "HEAD",
+                "--right-ref",
+                "feature",
+                "notes/shared.md",
+            )
+
+        self.assertEqual(result["aligned_paths"], ["notes/shared.md"])
+        self.assertEqual(result["conflicted_paths"], [])
+
+    def test_merge_surface_keeps_real_content_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir()
+            self._init_repo(repo)
+            doc_path = repo / "notes" / "shared.md"
+            doc_path.parent.mkdir(parents=True, exist_ok=True)
+            doc_path.write_text("base\n", encoding="utf-8")
+            run_git(repo, "add", "notes/shared.md")
+            run_git(repo, "commit", "-m", "base")
+
+            run_git(repo, "checkout", "-b", "feature")
+            doc_path.write_text("feature update\n", encoding="utf-8")
+            run_git(repo, "commit", "-am", "feature update")
+
+            run_git(repo, "checkout", "main")
+            doc_path.write_text("main update\n", encoding="utf-8")
+            run_git(repo, "commit", "-am", "main update")
+
+            result = run_script(
+                "merge_surface.py",
+                "--repo-root",
+                repo,
+                "--left-ref",
+                "HEAD",
+                "--right-ref",
+                "feature",
+                "notes/shared.md",
+            )
+
+        self.assertEqual(result["aligned_paths"], [])
+        self.assertEqual(result["conflicted_paths"], ["notes/shared.md"])
 
 
 class ConfirmationScriptTests(unittest.TestCase):

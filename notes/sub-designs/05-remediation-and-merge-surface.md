@@ -27,7 +27,7 @@
 - `resolution_scope = execution | spec` 已接入 runtime 与 resolution report contract。
 - `Class A` 的 worker → supervisor `supervisor_updates` 消费路径已存在，shared-doc final write 已可由 supervisor 执行。
 
-仍未完全落地：
+当前已落地的补充说明：
 
 - `follow-up in same session` 与 `same worktree remediation` 现已进入 runtime state，表现为：
   - `local_remediation.mode = follow_up_same_session | same_worktree_remediation | gather_evidence`
@@ -35,7 +35,10 @@
   - `local_remediation_history`
   - `local_remediation.json`
 - 本地 remediation 现在已是 first-class runtime artifact，但它仍是 runtime remediation lifecycle，不是 manifest 中预声明的 Ralph task。
-- `Class A` merge preflight 虽然会产出 `auto_resolve_doc`，但这条路还没有形成完整的自动闭环；当前仍更接近 supervisor 阻塞后介入。
+- `Class A auto_resolve_doc` 现在会区分：
+  - 仍然真实冲突的 shared-doc overlap
+  - 已被 supervisor updates 对齐的 overlap
+- 当 trunk 与 task branch 的 shared-doc 内容已经对齐时，merge preflight 现在会允许正常 merge，而不是持续把它误判成 unresolved conflict。
 
 ## 失败类型
 
