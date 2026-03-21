@@ -492,6 +492,7 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         or last_report.get("summary")
         or "No unresolved-case summary recorded."
     )
+    resolution_case_id = str(task_state.get("resolution_case_id") or f"{task['id']}-resolution")
     return {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
@@ -500,12 +501,13 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
         "frozen_spec_path": str(task_state.get("frozen_spec_path") or task_spec.get("_path") or "n/a"),
         "resolution_scope": str(task_state.get("resolution_scope") or "execution"),
-        "resolution_case_id": str(task_state.get("resolution_case_id") or f"{task['id']}-resolution"),
+        "resolution_case_id": resolution_case_id,
         "resolution_case_fingerprint": str(task_state.get("resolution_case_fingerprint") or "pending-fingerprint"),
         "resolution_attempt_index": str(_next_resolution_attempt_index(task_state)),
         "resolution_attempt_budget": str(RESOLUTION_ATTEMPT_BUDGET),
         "allow_manual_review": str(bool(manifest.get("supervisor", {}).get("allow_manual_review", False))).lower(),
         "worktree_path": paths["worktree"],
+        "proposed_spec_changes_path": str(runtime_root / "reports" / task["id"] / f"{resolution_case_id}.spec.json"),
         "blocker_summary": blocker_summary,
         "latest_validator_outcome": str(task_state.get("last_validator_outcome") or "unknown"),
         "background_context": _background_context(manifest, task, None, runtime_root),

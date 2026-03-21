@@ -619,6 +619,67 @@ def _record_fresh_worktree_report(task_id: str, payload: dict) -> str:
     return str(path)
 
 
+def _reset_prompt_state(task_state: dict) -> None:
+    task_state["current_prompt_path"] = ""
+    task_state["current_prompt_mode"] = ""
+    task_state["current_prompt_fingerprint"] = ""
+    task_state["last_dispatched_prompt_path"] = ""
+    task_state["last_dispatched_prompt_mode"] = ""
+    task_state["last_dispatched_prompt_fingerprint"] = ""
+
+
+def _reset_execution_state(
+    manifest: dict,
+    state: dict,
+    task_id: str,
+    *,
+    reset_progress: bool,
+    clear_resolution: bool,
+) -> None:
+    task_state = state["tasks"][task_id]
+    task_state["last_report_path"] = ""
+    task_state["last_report_mtime_ns"] = 0
+    task_state["last_parent_report_path"] = ""
+    task_state["last_parent_report_mtime_ns"] = 0
+    task_state["last_repair_report_path"] = ""
+    task_state["last_repair_report_mtime_ns"] = 0
+    task_state["last_replay_report_path"] = ""
+    task_state["last_replay_report_mtime_ns"] = 0
+    task_state["last_validator_report_path"] = ""
+    task_state["last_validator_report_mtime_ns"] = 0
+    task_state["last_validator_outcome"] = ""
+    task_state["last_attempt"] = {"summary": "", "validation": []}
+    task_state["needs_shared_fix"] = False
+    task_state["blocker_summary"] = ""
+    task_state["pending_commit"] = ""
+    task_state["candidate_actions"] = []
+    task_state["supervisor_updates_pending"] = []
+    task_state["validator_pending"] = False
+    task_state["inconclusive_count"] = 0
+    task_state["parent_ready_to_merge"] = False
+    task_state["conflicted_paths"] = []
+    task_state["shared_conflict_class"] = ""
+    task_state["last_merge_report_path"] = ""
+    task_state["merge_commit"] = ""
+    task_state["merged_at"] = ""
+    task_state["complete_at"] = ""
+    _reset_prompt_state(task_state)
+
+    if reset_progress:
+        task_state["current_ralph_task"] = _task_manifest(manifest, task_id)["ralph_tasks"][0]["id"]
+        task_state["completed_ralph_tasks"] = []
+        task_state["ralph_commits"] = {}
+
+    if clear_resolution:
+        task_state["resolution_case_id"] = ""
+        task_state["resolution_case_fingerprint"] = ""
+        task_state["resolution_attempt_count"] = 0
+        task_state["resolution_attempts"] = []
+        task_state["last_resolution_report_path"] = ""
+        task_state["last_resolution_report_mtime_ns"] = 0
+        task_state["resolution_scope"] = "execution"
+
+
 def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, source: str, reason: str) -> dict:
     task_state = state["tasks"][task_id]
     canonical_names = _task_names(manifest, task_id)
@@ -698,36 +759,7 @@ def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, sourc
     task_state["repair_worktree"] = canonical_names["repair_worktree"]
     task_state["replay_worktree"] = canonical_names["replay_worktree"]
     task_state["allowed_write_roots"] = [canonical_names["worktree"]]
-    task_state["current_ralph_task"] = _task_manifest(manifest, task_id)["ralph_tasks"][0]["id"]
-    task_state["completed_ralph_tasks"] = []
-    task_state["ralph_commits"] = {}
-    task_state["current_prompt_path"] = ""
-    task_state["current_prompt_mode"] = ""
-    task_state["current_prompt_fingerprint"] = ""
-    task_state["last_dispatched_prompt_path"] = ""
-    task_state["last_dispatched_prompt_mode"] = ""
-    task_state["last_dispatched_prompt_fingerprint"] = ""
-    task_state["pending_commit"] = ""
-    task_state["needs_shared_fix"] = False
-    task_state["blocker_summary"] = ""
-    task_state["candidate_actions"] = []
-    task_state["supervisor_updates_pending"] = []
-    task_state["validator_pending"] = False
-    task_state["last_validator_outcome"] = ""
-    task_state["inconclusive_count"] = 0
-    task_state["parent_ready_to_merge"] = False
-    task_state["conflicted_paths"] = []
-    task_state["shared_conflict_class"] = ""
-    task_state["resolution_case_id"] = ""
-    task_state["resolution_case_fingerprint"] = ""
-    task_state["resolution_attempt_count"] = 0
-    task_state["resolution_attempts"] = []
-    task_state["resolution_scope"] = "execution"
-    task_state["spec_status"] = "frozen"
-    task_state["spec_invalidated_reason"] = ""
-    task_state["merge_commit"] = ""
-    task_state["merged_at"] = ""
-    task_state["complete_at"] = ""
+    _reset_execution_state(manifest, state, task_id, reset_progress=True, clear_resolution=True)
 
     workspace_result = ensure_task_workspace(manifest, state, task_id, "worker")
     if not workspace_result.get("ready"):
@@ -768,6 +800,70 @@ def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, sourc
     task_state["summary"] = summary
     task_state["last_fresh_worktree_report_path"] = result["report_path"]
     return result
+
+
+def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, report: dict, report_path: str) -> dict:
+    task_state = state["tasks"][task_id]
+    proposal_path = str(report.get("proposed_spec_changes_path") or "").strip()
+    if not proposal_path:
+        task_state["status"] = "blocked"
+        task_state["summary"] = "Spec resolution passed without proposed_spec_changes_path"
+        task_state["candidate_actions"] = ["rewrite_resolution_report"]
+        return {
+            "task_id": task_id,
+            "frozen": False,
+            "reason": "missing_proposed_spec_changes_path",
+        }
+
+    save_state(state)
+    cmd = [
+        "python3",
+        str(SCRIPTS_DIR / "manage_task_spec.py"),
+        "--manifest",
+        str(MANIFEST_PATH),
+        "--state",
+        str(STATE_PATH),
+        "--task-id",
+        task_id,
+        "--proposal",
+        proposal_path,
+        "--summary",
+        str(report.get("summary") or "Spec resolution completed"),
+        "--review-artifact-path",
+        report_path,
+    ]
+    validator_report_path = str(task_state.get("last_validator_report_path") or "").strip()
+    if validator_report_path:
+        cmd.extend(["--review-artifact-path", validator_report_path])
+    freeze_result: dict
+    try:
+        freeze_result = _run_json(cmd)
+    except subprocess.CalledProcessError as exc:
+        task_state["status"] = "blocked"
+        task_state["summary"] = exc.stderr.strip() or exc.stdout.strip() or "Spec refreeze failed"
+        task_state["candidate_actions"] = ["rewrite_spec_proposal"]
+        return {
+            "task_id": task_id,
+            "frozen": False,
+            "reason": "freeze_failed",
+        }
+
+    task_state["spec_status"] = "frozen"
+    task_state["spec_version"] = str(freeze_result.get("spec_version") or task_state.get("spec_version") or "")
+    task_state["frozen_spec_path"] = str(freeze_result.get("spec_path") or task_state.get("frozen_spec_path") or "")
+    task_state["last_freeze_artifact_path"] = str(
+        freeze_result.get("freeze_artifact_path") or task_state.get("last_freeze_artifact_path") or ""
+    )
+    task_state["spec_invalidated_reason"] = ""
+    _reset_execution_state(manifest, state, task_id, reset_progress=True, clear_resolution=True)
+    task_state["summary"] = str(report.get("summary") or f"Froze new spec {task_state['spec_version']}").strip()
+    return {
+        "task_id": task_id,
+        "frozen": True,
+        "spec_version": task_state["spec_version"],
+        "spec_path": task_state["frozen_spec_path"],
+        "freeze_artifact_path": task_state["last_freeze_artifact_path"],
+    }
 
 
 def consume_worker_report(manifest: dict, state: dict, task_id: str) -> dict:
@@ -994,6 +1090,8 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
             task_state["resolution_scope"] = "spec"
         if str(task_state.get("spec_status") or "") == "invalidated":
             task_state["resolution_scope"] = "spec"
+        if task_state.get("resolution_scope") == "spec" and str(task_state.get("spec_status") or "") != "invalidated":
+            task_state["spec_status"] = "alignment_pending"
         if _allow_manual_review(manifest):
             task_state["status"] = "blocked"
             return
@@ -1064,12 +1162,17 @@ def consume_validator_report(manifest: dict, state: dict, task_id: str) -> dict:
         task_state["inconclusive_count"] = 0
 
     if outcome == "invalidated":
-        task_state["spec_status"] = "invalidated"
         triggered = report.get("triggered_rejections") or []
-        if isinstance(triggered, list) and triggered:
-            task_state["spec_invalidated_reason"] = "; ".join(str(item).strip() for item in triggered if str(item).strip())
-        else:
-            task_state["spec_invalidated_reason"] = summary
+        failure_scope = str(report.get("failure_scope") or "").strip().lower()
+        recommended_route = str(report.get("recommended_route") or "").strip()
+        if failure_scope == "structural" or recommended_route == "launch_resolution":
+            task_state["spec_status"] = "invalidated"
+            if isinstance(triggered, list) and triggered:
+                task_state["spec_invalidated_reason"] = "; ".join(
+                    str(item).strip() for item in triggered if str(item).strip()
+                )
+            else:
+                task_state["spec_invalidated_reason"] = summary
 
     route = _recommended_route(manifest, task_state, report)
     _apply_validation_route(manifest, state, task_id, report, route)
@@ -1100,6 +1203,10 @@ def _dispatch_mode(task_state: dict) -> str | None:
     if status in {"running", "failed"}:
         return "worker"
     if status == "blocked":
+        if str(task_state.get("spec_status") or "").strip() in {"alignment_pending", "invalidated"}:
+            return None
+        if str(task_state.get("resolution_scope") or "").strip() == "spec":
+            return None
         if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET and task_state.get("resolution_case_id"):
             return None
         return "worker"
@@ -1339,6 +1446,7 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
             "resolved": True,
             "recommended_action": report.get("recommended_route") or report.get("recommended_action"),
             "report_path": str(path),
+            "report": report,
         }
 
     if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET:
@@ -1351,6 +1459,7 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
         "resolved": False,
         "recommended_action": report.get("recommended_route") or report.get("recommended_action"),
         "report_path": str(path),
+        "report": report,
     }
 
 
@@ -1363,6 +1472,10 @@ def _apply_task_updates(task_state: dict, updates: dict) -> None:
         task_state["supervisor_notes"] = str(updates["supervisor_notes"]).strip()
     if str(updates.get("resolution_scope") or "").strip():
         task_state["resolution_scope"] = str(updates["resolution_scope"]).strip()
+    if str(updates.get("spec_status") or "").strip():
+        task_state["spec_status"] = str(updates["spec_status"]).strip()
+    if "spec_invalidated_reason" in updates:
+        task_state["spec_invalidated_reason"] = str(updates.get("spec_invalidated_reason") or "").strip()
     if str(updates.get("shared_conflict_class") or "").strip():
         task_state["shared_conflict_class"] = str(updates["shared_conflict_class"]).strip()
     conflicted_paths = updates.get("conflicted_paths")
@@ -1800,6 +1913,7 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("spec_status", "frozen")
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
+        task_state.setdefault("last_freeze_artifact_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.freeze.json"))
         task_state.setdefault("spec_invalidated_reason", "")
         task_state.setdefault("resolution_scope", "execution")
         task_state.setdefault("last_validator_report_path", "")
@@ -1841,6 +1955,17 @@ def heartbeat(manifest: dict, state: dict) -> None:
         consume_supervisor_decision_report(manifest, state, task["id"])
         if resolution_result.get("consumed") and resolution_result.get("resolved"):
             task_state = state["tasks"][task["id"]]
+            report = resolution_result.get("report") or {}
+            if str(report.get("resolution_scope") or task_state.get("resolution_scope") or "").strip() == "spec":
+                freeze_result = freeze_task_spec_from_resolution(
+                    manifest,
+                    state,
+                    task["id"],
+                    report,
+                    str(resolution_result.get("report_path") or ""),
+                )
+                if not freeze_result.get("frozen"):
+                    continue
             route = str(resolution_result.get("recommended_action") or "").strip()
             task_state["candidate_actions"] = [route] if route else []
             if route == "launch_repair":
@@ -1855,6 +1980,8 @@ def heartbeat(manifest: dict, state: dict) -> None:
                     source="resolution",
                     reason=str(task_state.get("summary") or "").strip(),
                 )
+            elif route in {"", "resume_worker", "retry_local", "no_action", "passed"}:
+                task_state["status"] = "running"
             else:
                 task_state["status"] = "blocked"
 

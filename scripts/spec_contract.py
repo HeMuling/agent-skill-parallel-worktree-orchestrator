@@ -3,21 +3,80 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
+import re
 from pathlib import Path
 
 
 DEFAULT_SPEC_VERSION = "v0001"
 DEFAULT_SPEC_STATUS = "frozen"
+SPEC_STATUSES = {"draft", "alignment_pending", "frozen", "invalidated"}
 ALLOWED_RISK_LEVELS = {"low", "medium", "high"}
 ALLOWED_ASSESSMENT_CONFIDENCE = {"low", "medium", "high"}
 REVIEW_LEVELS = {"required", "advisory"}
+TASK_SPEC_REQUIRED_FIELDS = {
+    "artifact_kind",
+    "task_id",
+    "title",
+    "spec_version",
+    "spec_status",
+    "risk",
+    "acceptance_criteria",
+    "rejection_criteria",
+    "review_checklist",
+    "evidence_required",
+    "non_goals",
+    "assumptions",
+    "remediation_policy",
+    "ralph_tasks",
+}
+RALPH_SPEC_REQUIRED_FIELDS = {
+    "id",
+    "title",
+    "gates",
+    "acceptance_criteria",
+    "evidence_required",
+    "stop_conditions",
+}
+SPEC_VERSION_RE = re.compile(r"^v(\d{4})$")
 
 
 def _string_list(items: object) -> list[str]:
     if not isinstance(items, list):
         return []
     return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _require_string(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _require_string_list(value: object, label: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be a list")
+    items = [str(item).strip() for item in value if isinstance(item, str) and str(item).strip()]
+    if len(items) != len(value):
+        raise ValueError(f"{label} must contain only non-empty strings")
+    return items
+
+
+def _normalize_spec_version(spec_version: object) -> str:
+    if not isinstance(spec_version, str) or not spec_version.strip():
+        raise ValueError("spec_version must be a non-empty string")
+    normalized = spec_version.strip()
+    if not SPEC_VERSION_RE.fullmatch(normalized):
+        raise ValueError("spec_version must use the form vNNNN")
+    return normalized
+
+
+def next_spec_version(spec_version: object) -> str:
+    current = _normalize_spec_version(spec_version)
+    match = SPEC_VERSION_RE.fullmatch(current)
+    assert match is not None
+    return f"v{int(match.group(1)) + 1:04d}"
 
 
 def normalize_review_checklist(items: object) -> list[dict[str, str]]:
@@ -93,21 +152,181 @@ def build_task_spec(
     }
 
 
-def build_freeze_artifact(task: dict, spec: dict, spec_path: Path) -> dict:
+def build_freeze_artifact(
+    task: dict,
+    spec: dict,
+    spec_path: Path,
+    *,
+    review_artifact_paths: list[str] | None = None,
+    user_confirmed: bool = False,
+    summary: str | None = None,
+    resolved_open_questions: list[str] | None = None,
+) -> dict:
     risk = spec.get("risk") or {}
     return {
         "artifact_kind": "spec_freeze",
         "task_id": str(task["id"]),
         "spec_version": str(spec.get("spec_version") or DEFAULT_SPEC_VERSION),
         "frozen_spec_path": str(spec_path),
-        "review_artifact_paths": [],
+        "review_artifact_paths": [str(item).strip() for item in review_artifact_paths or [] if str(item).strip()],
         "risk_level": str(risk.get("risk_level") or "medium"),
         "tripwire_sensitive": bool(risk.get("tripwire_sensitive")),
-        "user_confirmed": False,
-        "summary": "Bootstrap-generated initial frozen spec from manifest seed fields.",
-        "resolved_open_questions": [],
+        "user_confirmed": bool(user_confirmed),
+        "summary": str(summary or "Bootstrap-generated initial frozen spec from manifest seed fields.").strip(),
+        "resolved_open_questions": [
+            str(item).strip() for item in resolved_open_questions or [] if str(item).strip()
+        ],
         "carried_assumptions": _string_list(spec.get("assumptions")),
     }
+
+
+def validate_task_spec(spec: dict) -> dict:
+    if not isinstance(spec, dict):
+        raise ValueError("task spec must be a JSON object")
+    missing = sorted(TASK_SPEC_REQUIRED_FIELDS - set(spec))
+    if missing:
+        raise ValueError(f"task spec missing required keys: {', '.join(missing)}")
+    if str(spec.get("artifact_kind") or "").strip() != "task_spec":
+        raise ValueError("artifact_kind must be 'task_spec'")
+
+    spec_status = str(spec.get("spec_status") or "").strip().lower()
+    if spec_status not in SPEC_STATUSES:
+        raise ValueError(f"spec_status must be one of {sorted(SPEC_STATUSES)}")
+
+    risk = spec.get("risk")
+    if not isinstance(risk, dict):
+        raise ValueError("risk must be an object")
+    risk_level = str(risk.get("risk_level") or "").strip().lower()
+    if risk_level not in ALLOWED_RISK_LEVELS:
+        raise ValueError(f"risk.risk_level must be one of {sorted(ALLOWED_RISK_LEVELS)}")
+    confidence = str(risk.get("assessment_confidence") or "medium").strip().lower()
+    if confidence not in ALLOWED_ASSESSMENT_CONFIDENCE:
+        raise ValueError(
+            "risk.assessment_confidence must be one of "
+            + ", ".join(sorted(ALLOWED_ASSESSMENT_CONFIDENCE))
+        )
+    tripwire_sensitive = risk.get("tripwire_sensitive")
+    if not isinstance(tripwire_sensitive, bool):
+        raise ValueError("risk.tripwire_sensitive must be a boolean")
+
+    normalized_ralph_tasks: list[dict] = []
+    seen_ralph_ids: set[str] = set()
+    ralph_tasks = spec.get("ralph_tasks")
+    if not isinstance(ralph_tasks, list) or not ralph_tasks:
+        raise ValueError("ralph_tasks must be a non-empty list")
+    for index, item in enumerate(ralph_tasks, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"ralph_tasks[{index}] must be an object")
+        missing = sorted(RALPH_SPEC_REQUIRED_FIELDS - set(item))
+        if missing:
+            raise ValueError(f"ralph_tasks[{index}] missing required keys: {', '.join(missing)}")
+        ralph_id = _require_string(item.get("id"), f"ralph_tasks[{index}].id")
+        if ralph_id in seen_ralph_ids:
+            raise ValueError(f"duplicate Ralph task id in spec: {ralph_id}")
+        seen_ralph_ids.add(ralph_id)
+        normalized_ralph_tasks.append(
+            {
+                "id": ralph_id,
+                "title": _require_string(item.get("title"), f"ralph_tasks[{index}].title"),
+                "source_ref": item.get("source_ref"),
+                "gates": _require_string_list(item.get("gates"), f"ralph_tasks[{index}].gates"),
+                "acceptance_criteria": _require_string_list(
+                    item.get("acceptance_criteria"),
+                    f"ralph_tasks[{index}].acceptance_criteria",
+                ),
+                "evidence_required": _require_string_list(
+                    item.get("evidence_required"),
+                    f"ralph_tasks[{index}].evidence_required",
+                ),
+                "stop_conditions": _require_string_list(
+                    item.get("stop_conditions"),
+                    f"ralph_tasks[{index}].stop_conditions",
+                ),
+            }
+        )
+
+    return {
+        "artifact_kind": "task_spec",
+        "task_id": _require_string(spec.get("task_id"), "task_id"),
+        "title": _require_string(spec.get("title"), "title"),
+        "spec_version": _normalize_spec_version(spec.get("spec_version")),
+        "spec_status": spec_status,
+        "source_ref": spec.get("source_ref"),
+        "risk": {
+            "risk_level": risk_level,
+            "tripwire_sensitive": tripwire_sensitive,
+            "assessment_confidence": confidence,
+            "risk_drivers": _require_string_list(risk.get("risk_drivers") or [], "risk.risk_drivers")
+            if "risk_drivers" in risk
+            else [],
+            "required_controls": _require_string_list(
+                risk.get("required_controls") or [],
+                "risk.required_controls",
+            )
+            if "required_controls" in risk
+            else [],
+        },
+        "acceptance_criteria": _require_string_list(spec.get("acceptance_criteria"), "acceptance_criteria"),
+        "rejection_criteria": _require_string_list(spec.get("rejection_criteria"), "rejection_criteria"),
+        "review_checklist": normalize_review_checklist(spec.get("review_checklist") or []),
+        "evidence_required": _require_string_list(spec.get("evidence_required"), "evidence_required"),
+        "non_goals": _require_string_list(spec.get("non_goals"), "non_goals"),
+        "assumptions": _require_string_list(spec.get("assumptions"), "assumptions"),
+        "remediation_policy": dict(spec.get("remediation_policy") or {}),
+        "ralph_tasks": normalized_ralph_tasks,
+    }
+
+
+def merge_task_spec(
+    base_spec: dict,
+    proposal: dict,
+    *,
+    spec_version: str,
+    spec_status: str = DEFAULT_SPEC_STATUS,
+) -> dict:
+    if not isinstance(base_spec, dict):
+        raise ValueError("base_spec must be a JSON object")
+    if not isinstance(proposal, dict):
+        raise ValueError("proposal must be a JSON object")
+
+    allowed_fields = {
+        "title",
+        "source_ref",
+        "risk",
+        "acceptance_criteria",
+        "rejection_criteria",
+        "review_checklist",
+        "evidence_required",
+        "non_goals",
+        "assumptions",
+        "remediation_policy",
+        "ralph_tasks",
+    }
+    unknown_fields = sorted(
+        set(proposal) - allowed_fields - {"artifact_kind", "task_id", "spec_version", "spec_status", "_path"}
+    )
+    if unknown_fields:
+        raise ValueError(f"proposal contains unknown task-spec fields: {', '.join(unknown_fields)}")
+
+    merged = deepcopy(base_spec)
+    for field in allowed_fields:
+        if field not in proposal:
+            continue
+        if field == "risk":
+            base_risk = merged.get("risk")
+            if base_risk is None:
+                base_risk = {}
+            if not isinstance(base_risk, dict) or not isinstance(proposal[field], dict):
+                raise ValueError("risk proposal must be an object")
+            merged[field] = {**deepcopy(base_risk), **deepcopy(proposal[field])}
+            continue
+        merged[field] = deepcopy(proposal[field])
+
+    merged["artifact_kind"] = "task_spec"
+    merged["task_id"] = _require_string(base_spec.get("task_id"), "base_spec.task_id")
+    merged["spec_version"] = _normalize_spec_version(spec_version)
+    merged["spec_status"] = str(spec_status).strip().lower() or DEFAULT_SPEC_STATUS
+    return validate_task_spec(merged)
 
 
 def load_effective_task_spec(task: dict, task_state: dict | None, runtime_root: Path) -> dict:
@@ -123,13 +342,13 @@ def load_effective_task_spec(task: dict, task_state: dict | None, runtime_root: 
 
     for path in candidates:
         if path.exists():
-            spec = json.loads(path.read_text(encoding="utf-8"))
+            spec = validate_task_spec(json.loads(path.read_text(encoding="utf-8")))
             spec.setdefault("spec_version", path.stem)
             spec.setdefault("spec_status", str(state.get("spec_status") or DEFAULT_SPEC_STATUS))
             spec.setdefault("_path", str(path))
             return spec
 
-    spec = build_task_spec(task)
+    spec = validate_task_spec(build_task_spec(task))
     spec["_path"] = ""
     return spec
 

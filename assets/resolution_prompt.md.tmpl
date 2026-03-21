@@ -73,6 +73,17 @@ The resolution report JSON must include:
 - `proposed_actions`
 - `remaining_blockers`
 
+If `resolution_scope` is `spec` and the outcome is `passed`, also write one spec
+proposal JSON to:
+
+- `{{proposed_spec_changes_path}}`
+
+The proposal may be a partial task-spec patch or a full task-spec-shaped JSON
+document, but it must describe the new frozen contract the supervisor should
+materialize next. In that case the resolution report must also include:
+
+- `proposed_spec_changes_path`
+
 After writing the JSON report, print exactly one terminal line:
 
 `REPORT_READY: {{report_path}}`

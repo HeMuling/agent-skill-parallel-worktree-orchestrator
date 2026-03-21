@@ -302,9 +302,12 @@ def _validate_resolution(report: dict, args: argparse.Namespace, errors: list[st
         errors.append("remaining_blockers must be a string or a list")
     if scope == "spec":
         proposed_path = report.get("proposed_spec_changes_path")
-        if proposed_path is not None and (not isinstance(proposed_path, str) or not proposed_path.strip()):
+        if outcome == "passed":
+            if not isinstance(proposed_path, str) or not proposed_path.strip():
+                errors.append("proposed_spec_changes_path must be a non-empty string for passed spec resolution")
+        elif proposed_path is not None and (not isinstance(proposed_path, str) or not proposed_path.strip()):
             errors.append("proposed_spec_changes_path must be a non-empty string when present")
-    if outcome == "passed" and remaining not in {"", []}:
+    if outcome == "passed" and remaining not in ("", []):
         warnings.append("passed resolution report should usually leave no remaining blockers")
 
 
