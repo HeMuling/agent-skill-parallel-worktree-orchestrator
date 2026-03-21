@@ -639,6 +639,128 @@ def _refresh_confirmation_request(manifest: dict, state: dict, task_id: str) -> 
     )
 
 
+def _queue_direction_change_confirmation(
+    task_state: dict,
+    *,
+    action: str,
+    reason: str,
+    source: str,
+    summary: str = "",
+    report_path: str = "",
+) -> None:
+    task_state["direction_change_confirmation_required"] = True
+    task_state["direction_change_reason"] = str(reason or summary or task_state.get("summary") or "").strip()
+    task_state["pending_direction_change_action"] = str(action).strip()
+    task_state["pending_direction_change_source"] = str(source).strip()
+    task_state["pending_direction_change_summary"] = str(summary or task_state.get("summary") or "").strip()
+    task_state["pending_direction_change_report_path"] = str(report_path).strip()
+    task_state["status"] = "blocked"
+    task_state["candidate_actions"] = ["confirm_direction_change"]
+
+
+def _direction_change_gate_summary(task_state: dict) -> str:
+    action = str(task_state.get("pending_direction_change_action") or "unknown").strip()
+    reason = str(task_state.get("direction_change_reason") or "").strip()
+    if reason:
+        return f"Direction change awaits user confirmation: {action} ({reason})"
+    return f"Direction change awaits user confirmation: {action}"
+
+
+def _refresh_direction_change_request(manifest: dict, state: dict, task_id: str) -> None:
+    task_state = state["tasks"][task_id]
+    if not bool(task_state.get("direction_change_confirmation_required")):
+        return
+    save_state(state)
+    try:
+        result = _run_json(
+            [
+                "python3",
+                str(SCRIPTS_DIR / "render_direction_change_request.py"),
+                "--manifest",
+                str(MANIFEST_PATH),
+                "--state",
+                str(STATE_PATH),
+                "--task-id",
+                task_id,
+            ]
+        )
+    except subprocess.CalledProcessError as exc:
+        task_state["status"] = "blocked"
+        task_state["summary"] = exc.stderr.strip() or exc.stdout.strip() or "Failed to render direction change request"
+        task_state["candidate_actions"] = ["render_direction_change_request"]
+        return
+
+    task_state["last_direction_change_request_json_path"] = str(
+        result.get("json_path") or task_state.get("last_direction_change_request_json_path") or ""
+    )
+    task_state["last_direction_change_request_md_path"] = str(
+        result.get("md_path") or task_state.get("last_direction_change_request_md_path") or ""
+    )
+    task_state["last_direction_change_request_fingerprint"] = str(
+        result.get("fingerprint") or task_state.get("last_direction_change_request_fingerprint") or ""
+    )
+
+
+def _enforce_direction_change_gate(manifest: dict, state: dict, task_id: str) -> None:
+    task_state = state["tasks"][task_id]
+    if not bool(task_state.get("direction_change_confirmation_required")):
+        return
+    task_state["status"] = "blocked"
+    task_state["summary"] = _direction_change_gate_summary(task_state)
+    task_state["candidate_actions"] = ["confirm_direction_change"]
+
+
+def _apply_pending_direction_change(manifest: dict, state: dict, task_id: str) -> bool:
+    task_state = state["tasks"][task_id]
+    if bool(task_state.get("direction_change_confirmation_required")):
+        return False
+    action = str(task_state.get("pending_direction_change_action") or "").strip()
+    if not action:
+        return False
+
+    reason = str(task_state.get("direction_change_reason") or task_state.get("pending_direction_change_summary") or "").strip()
+    source = str(task_state.get("pending_direction_change_source") or "direction_change").strip() or "direction_change"
+    report_path = str(task_state.get("pending_direction_change_report_path") or "").strip()
+
+    if action in {"reopen_draft", "reopen_taskization"}:
+        report = _read_json_if_exists(Path(report_path)) if report_path else None
+        if not isinstance(report, dict):
+            task_state["status"] = "blocked"
+            task_state["summary"] = "Pending direction change is missing its resolution report"
+            task_state["candidate_actions"] = ["confirm_direction_change"]
+            task_state["direction_change_confirmation_required"] = True
+            return False
+        reopen_result = _reopen_task_spec(
+            manifest,
+            state,
+            task_id,
+            report,
+            report_path,
+            mode=action,
+        )
+        if not reopen_result.get("reopened"):
+            return False
+        _sync_spec_confirmation_state(manifest, state, task_id)
+        _enforce_confirmation_gate(manifest, state, task_id)
+    elif action == "require_fresh_worktree":
+        provision_fresh_worktree(manifest, state, task_id, source=source, reason=reason)
+    elif action == "launch_resolution":
+        queue_resolution(manifest, state, task_id)
+    else:
+        task_state["status"] = "blocked"
+        task_state["summary"] = f"Unknown pending direction change action: {action or 'missing'}"
+        task_state["candidate_actions"] = ["confirm_direction_change"]
+        task_state["direction_change_confirmation_required"] = True
+        return False
+
+    task_state["pending_direction_change_action"] = ""
+    task_state["pending_direction_change_source"] = ""
+    task_state["pending_direction_change_summary"] = ""
+    task_state["pending_direction_change_report_path"] = ""
+    task_state["direction_change_reason"] = ""
+    return True
+
+
 def _enforce_confirmation_gate(manifest: dict, state: dict, task_id: str) -> None:
     task = _task_manifest(manifest, task_id)
     task_state = state["tasks"][task_id]
@@ -1451,6 +1573,14 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
             task_state["resolution_scope"] = "spec"
         if str(task_state.get("spec_status") or "") == "invalidated":
             task_state["resolution_scope"] = "spec"
+            _queue_direction_change_confirmation(
+                task_state,
+                action="launch_resolution",
+                reason=task_state.get("spec_invalidated_reason") or summary,
+                source="validator",
+                summary=summary,
+            )
+            return
         if task_state.get("resolution_scope") == "spec" and str(task_state.get("spec_status") or "") != "invalidated":
             task_state["spec_status"] = "alignment_pending"
         if _allow_manual_review(manifest):
@@ -1468,7 +1598,13 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
         return
 
     if route == "require_fresh_worktree":
-        provision_fresh_worktree(manifest, state, task_id, source="validator", reason=summary)
+        _queue_direction_change_confirmation(
+            task_state,
+            action="require_fresh_worktree",
+            reason=summary,
+            source="validator",
+            summary=summary,
+        )
         return
 
     if route in {"gather_evidence", "retry_local"}:
@@ -2130,12 +2266,12 @@ def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str
     elif action in {"retry_local", "resume_worker"}:
         task_state["status"] = "running"
     elif action == "require_fresh_worktree":
-        provision_fresh_worktree(
-            manifest,
-            state,
-            task_id,
-            source="supervisor",
+        _queue_direction_change_confirmation(
+            task_state,
+            action="require_fresh_worktree",
             reason=str(task_state.get("summary") or "").strip(),
+            source="supervisor",
+            summary=str(task_state.get("summary") or "").strip(),
         )
     elif action in {"manual_review", "auto_resolve_doc"}:
         task_state["status"] = "blocked"
@@ -2525,6 +2661,18 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("last_confirmation_request_json_path", "")
         task_state.setdefault("last_confirmation_request_md_path", "")
         task_state.setdefault("last_confirmation_request_fingerprint", "")
+        task_state.setdefault("direction_change_confirmation_required", False)
+        task_state.setdefault("direction_change_reason", "")
+        task_state.setdefault("pending_direction_change_action", "")
+        task_state.setdefault("pending_direction_change_source", "")
+        task_state.setdefault("pending_direction_change_summary", "")
+        task_state.setdefault("pending_direction_change_report_path", "")
+        task_state.setdefault("last_direction_change_request_json_path", "")
+        task_state.setdefault("last_direction_change_request_md_path", "")
+        task_state.setdefault("last_direction_change_request_fingerprint", "")
+        task_state.setdefault("direction_change_confirmed_at", "")
+        task_state.setdefault("direction_change_confirmation_source", "")
+        task_state.setdefault("direction_change_confirmation_note", "")
         task_state.setdefault("spec_invalidated_reason", "")
         task_state.setdefault("resolution_scope", "execution")
         task_state.setdefault("last_validator_report_path", "")
@@ -2561,9 +2709,12 @@ def heartbeat(manifest: dict, state: dict) -> None:
         _sync_spec_confirmation_state(manifest, state, task["id"])
         _refresh_task_status_from_dependencies(manifest, state, task["id"])
         _refresh_confirmation_request(manifest, state, task["id"])
+        _refresh_direction_change_request(manifest, state, task["id"])
         _enforce_confirmation_gate(manifest, state, task["id"])
+        _enforce_direction_change_gate(manifest, state, task["id"])
+        _apply_pending_direction_change(manifest, state, task["id"])
         task_state = state["tasks"][task["id"]]
-        if bool(task_state.get("confirmation_required")):
+        if bool(task_state.get("confirmation_required")) or bool(task_state.get("direction_change_confirmation_required")):
             continue
         status = str(task_state.get("status") or "").strip()
         spec_status = str(task_state.get("spec_status") or "").strip()
@@ -2590,18 +2741,14 @@ def heartbeat(manifest: dict, state: dict) -> None:
             route = str(resolution_result.get("recommended_action") or "").strip()
             if str(report.get("resolution_scope") or task_state.get("resolution_scope") or "").strip() == "spec":
                 if route == "reopen_draft":
-                    reopen_result = _reopen_task_spec(
-                        manifest,
-                        state,
-                        task["id"],
-                        report,
-                        str(resolution_result.get("report_path") or ""),
-                        mode="reopen_draft",
+                    _queue_direction_change_confirmation(
+                        task_state,
+                        action="reopen_draft",
+                        reason=str(task_state.get("summary") or report.get("summary") or "").strip(),
+                        source="resolution",
+                        summary=str(report.get("summary") or ""),
+                        report_path=str(resolution_result.get("report_path") or ""),
                     )
-                    if not reopen_result.get("reopened"):
-                        continue
-                    _sync_spec_confirmation_state(manifest, state, task["id"])
-                    _enforce_confirmation_gate(manifest, state, task["id"])
                     continue
                 if route == "reopen_alignment":
                     reopen_result = _reopen_task_spec(
@@ -2618,18 +2765,14 @@ def heartbeat(manifest: dict, state: dict) -> None:
                     _enforce_confirmation_gate(manifest, state, task["id"])
                     continue
                 if route == "reopen_taskization":
-                    reopen_result = _reopen_task_spec(
-                        manifest,
-                        state,
-                        task["id"],
-                        report,
-                        str(resolution_result.get("report_path") or ""),
-                        mode="reopen_taskization",
+                    _queue_direction_change_confirmation(
+                        task_state,
+                        action="reopen_taskization",
+                        reason=str(task_state.get("summary") or report.get("summary") or "").strip(),
+                        source="resolution",
+                        summary=str(report.get("summary") or ""),
+                        report_path=str(resolution_result.get("report_path") or ""),
                     )
-                    if not reopen_result.get("reopened"):
-                        continue
-                    _sync_spec_confirmation_state(manifest, state, task["id"])
-                    _enforce_confirmation_gate(manifest, state, task["id"])
                     continue
                 freeze_result = freeze_task_spec_from_resolution(
                     manifest,
@@ -2646,12 +2789,13 @@ def heartbeat(manifest: dict, state: dict) -> None:
             elif route == "launch_semantic_replay":
                 task_state["status"] = "semantic_replay_required"
             elif route == "require_fresh_worktree":
-                provision_fresh_worktree(
-                    manifest,
-                    state,
-                    task["id"],
+                _queue_direction_change_confirmation(
+                    task_state,
+                    action="require_fresh_worktree",
+                    reason=str(task_state.get("summary") or report.get("summary") or "").strip(),
                     source="resolution",
-                    reason=str(task_state.get("summary") or "").strip(),
+                    summary=str(report.get("summary") or ""),
+                    report_path=str(resolution_result.get("report_path") or ""),
                 )
             elif route in {"", "resume_worker", "retry_local", "no_action", "passed"}:
                 task_state["status"] = "running"

@@ -88,6 +88,8 @@ def _task_spec_summary(manifest: dict, task: dict | None, task_state: dict, runt
         f"spec_user_confirmed: {bool(task_state.get('spec_user_confirmed', False))}",
         f"confirmation_request_json: {task_state.get('last_confirmation_request_json_path') or 'none'}",
         f"confirmation_request_md: {task_state.get('last_confirmation_request_md_path') or 'none'}",
+        f"direction_change_confirmation_required: {bool(task_state.get('direction_change_confirmation_required', False))}",
+        f"direction_change_request_md: {task_state.get('last_direction_change_request_md_path') or 'none'}",
         f"spec_invalidated_reason: {task_state.get('spec_invalidated_reason') or 'none'}",
         f"risk_level: {risk.get('risk_level') or 'unknown'}",
         f"tripwire_sensitive: {bool(risk.get('tripwire_sensitive'))}",
@@ -111,6 +113,7 @@ def _runtime_state_summary(state: dict, task_id: str | None) -> str:
             f"resolution_case_id: {task_state.get('resolution_case_id') or 'none'}",
             f"resolution_attempt_count: {task_state.get('resolution_attempt_count', 0)}",
             f"last_resolution_report_path: {task_state.get('last_resolution_report_path') or 'none'}",
+            f"pending_direction_change_action: {task_state.get('pending_direction_change_action') or 'none'}",
         ]
         return _bullet_list(lines)
     lines = [
