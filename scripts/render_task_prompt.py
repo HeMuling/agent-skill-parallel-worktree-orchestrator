@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from role_contract import role_bundle
 from spec_contract import (
     find_ralph_spec,
     load_effective_task_spec,
@@ -260,6 +261,30 @@ def _supervisor_notes(runtime_root: Path, state: dict, task_state: dict) -> str:
     return "\n\n".join(notes) if notes else "No supervisor notes recorded."
 
 
+def _role_values(manifest: dict, task: dict, task_spec: dict, runtime_root: Path, mode: str) -> dict[str, str]:
+    bundle = role_bundle(manifest, task, task_spec, runtime_root, mode)
+    return {
+        "role_bundle_label": str(bundle.get("role_bundle_label") or ""),
+        "professional_role": str(bundle.get("professional_role") or ""),
+        "professional_role_path": str(bundle.get("professional_role_path") or ""),
+        "functional_role": str(bundle.get("functional_role") or ""),
+        "functional_role_path": str(bundle.get("functional_role_path") or ""),
+        "supporting_roles": _bullet_list(
+            [str(item) for item in bundle.get("supporting_roles", [])],
+            empty="- No supporting roles required",
+        ),
+        "supporting_role_paths": _bullet_list(
+            [str(item) for item in bundle.get("supporting_role_paths", [])],
+            empty="- No supporting role files required",
+        ),
+        "roles_root": str(bundle.get("roles_root") or ""),
+        "expected_artifact": str(bundle.get("expected_artifact") or "report"),
+        "escalation_rule": str(
+            bundle.get("escalation_rule") or "Escalate when the lane cannot continue safely."
+        ).strip(),
+    }
+
+
 def _infer_mode(task_state: dict) -> str:
     status = str(task_state.get("status") or "").strip()
     if status == "repair_in_progress":
@@ -361,6 +386,7 @@ def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
             empty="- No stop conditions recorded",
         ),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "worker"))
     return values, current_ralph_id
 
 
@@ -423,6 +449,7 @@ def _validator_values(manifest: dict, task: dict, task_state: dict, runtime_root
         "file_class_summary": _format_value(file_class_summary, empty="- No file classes recorded"),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "validator"))
     return values, current_ralph_id
 
 
@@ -436,7 +463,7 @@ def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
         retry_items = [retry_context]
     else:
         retry_items = [str(item) for item in retry_context]
-    return {
+    values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
@@ -451,6 +478,8 @@ def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
         "last_attempt_summary": str(last_report.get("summary") or task_state.get("summary") or "No previous repair attempt recorded."),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "repair"))
+    return values
 
 
 def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
@@ -464,7 +493,7 @@ def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtim
     else:
         retry_items = [str(item) for item in retry_context]
     conflicted_paths = [str(item) for item in task_state.get("conflicted_paths", [])]
-    return {
+    values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
@@ -478,6 +507,8 @@ def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtim
         "retry_context": _bullet_list(retry_items, empty="- No replay context recorded"),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "semantic_replay"))
+    return values
 
 
 def _resolution_attempt_history(task_state: dict) -> str:
@@ -531,7 +562,7 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         or "No unresolved-case summary recorded."
     )
     resolution_case_id = str(task_state.get("resolution_case_id") or f"{task['id']}-resolution")
-    return {
+    values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
@@ -559,6 +590,8 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         "previous_resolution_attempts": _resolution_attempt_history(task_state),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "resolution"))
+    return values
 
 
 def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
@@ -567,7 +600,7 @@ def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_ro
     paths = _default_task_paths(task, task_state, runtime_root)
     risk = _risk(task_spec)
     risk_profile = risk_process_profile(task_spec)
-    return {
+    values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
@@ -610,6 +643,8 @@ def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         ),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "plan_review"))
+    return values
 
 
 def _criteria_alignment_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
@@ -618,7 +653,7 @@ def _criteria_alignment_values(manifest: dict, task: dict, task_state: dict, run
     plan_review = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "plan_review")
     paths = _default_task_paths(task, task_state, runtime_root)
     risk = _risk(task_spec)
-    return {
+    values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
@@ -661,6 +696,8 @@ def _criteria_alignment_values(manifest: dict, task: dict, task_state: dict, run
         ),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "criteria_alignment"))
+    return values
 
 
 def _ralph_task_summary(task_spec: dict) -> str:
@@ -696,7 +733,7 @@ def _taskization_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         "criteria_alignment",
     )
     paths = _default_task_paths(task, task_state, runtime_root)
-    return {
+    values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
@@ -735,6 +772,8 @@ def _taskization_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         ),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "taskization"))
+    return values
 
 
 def _template_path(runtime_root: Path, mode: str, explicit: Path | None) -> Path:

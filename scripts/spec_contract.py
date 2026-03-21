@@ -29,6 +29,7 @@ TASK_SPEC_REQUIRED_FIELDS = {
     "artifact_kind",
     "task_id",
     "title",
+    "professional_role",
     "spec_version",
     "spec_status",
     "risk",
@@ -146,6 +147,7 @@ def build_task_spec(
         "artifact_kind": "task_spec",
         "task_id": str(task["id"]),
         "title": str(task.get("title") or ""),
+        "professional_role": str(task.get("professional_role") or "Software Engineer"),
         "spec_version": spec_version,
         "spec_status": spec_status,
         "source_ref": task.get("source_ref"),
@@ -466,6 +468,7 @@ def validate_task_spec(spec: dict) -> dict:
         "artifact_kind": "task_spec",
         "task_id": _require_string(spec.get("task_id"), "task_id"),
         "title": _require_string(spec.get("title"), "title"),
+        "professional_role": _require_string(spec.get("professional_role"), "professional_role"),
         "spec_version": _normalize_spec_version(spec.get("spec_version")),
         "spec_status": spec_status,
         "source_ref": spec.get("source_ref"),
@@ -508,6 +511,7 @@ def merge_task_spec(
 
     allowed_fields = {
         "title",
+        "professional_role",
         "source_ref",
         "risk",
         "acceptance_criteria",

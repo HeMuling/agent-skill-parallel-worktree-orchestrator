@@ -13,6 +13,7 @@ from spec_contract import (
     build_freeze_artifact,
     build_task_spec,
 )
+from role_contract import resolve_roles_root
 from validate_manifest import apply_manifest_defaults, validate_manifest
 
 
@@ -23,6 +24,7 @@ SCRIPT_FILES = [
     "apply_supervisor_updates.py",
     "classify_merge_conflicts.py",
     "route_repair.py",
+    "role_contract.py",
     "render_supervisor_prompt.py",
     "render_status_snapshot.py",
     "render_confirmation_request.py",
@@ -63,6 +65,18 @@ def _write_text(path: Path, content: str, *, overwrite: bool) -> bool:
 
 def _copy_text(src: Path, dst: Path, *, overwrite: bool) -> bool:
     return _write_text(dst, src.read_text(encoding="utf-8"), overwrite=overwrite)
+
+
+def _materialize_role_files(assets_root: Path, roles_root: Path, *, overwrite: bool) -> list[str]:
+    copied: list[str] = []
+    role_assets_root = assets_root / "roles"
+    if not role_assets_root.exists():
+        return copied
+    for src in sorted(role_assets_root.rglob("*.md")):
+        dst = roles_root / src.relative_to(role_assets_root)
+        if _copy_text(src, dst, overwrite=overwrite):
+            copied.append(str(dst))
+    return copied
 
 
 def _render_template(template: str, values: dict[str, object]) -> str:
@@ -343,6 +357,8 @@ def main() -> None:
         dst = runtime_root / "templates" / name
         if _copy_text(src, dst, overwrite=args.refresh_assets):
             copied_templates.append(str(dst))
+    roles_root = resolve_roles_root(manifest, runtime_root)
+    copied_role_files = _materialize_role_files(assets_root, roles_root, overwrite=args.refresh_assets)
 
     supervisor_template = (scripts_root / "supervisor_loop.py.tmpl").read_text(encoding="utf-8")
     supervisor_text = _render_template(
@@ -393,6 +409,7 @@ def main() -> None:
 
     result = {
         "runtime_root": str(runtime_root),
+        "roles_root": str(roles_root),
         "standard_root": runtime_root.name == ".orchestrator",
         "name_registry_path": str(runtime_root / NAME_REGISTRY_FILENAME),
         "manifest_written": manifest_written,
@@ -400,6 +417,7 @@ def main() -> None:
         "specs_initialized": written_specs,
         "scripts_updated": copied_scripts,
         "templates_updated": copied_templates,
+        "role_files_updated": copied_role_files,
         "supervisor_loop_updated": supervisor_written,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))

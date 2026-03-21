@@ -30,7 +30,7 @@ REQUIRED_TOP_LEVEL = {
 }
 REQUIRED_FILE_CLASSES = {"class_a", "class_b", "class_c"}
 OPTIONAL_TOP_LEVEL_STRING_LISTS = {"background"}
-OPTIONAL_TOP_LEVEL_STRINGS = {"model"}
+OPTIONAL_TOP_LEVEL_STRINGS = {"model", "roles_root"}
 REQUIRED_PLAN_SOURCE = {"path", "format"}
 REQUIRED_SOURCE_REF = {"heading_path"}
 REQUIRED_MERGE_POLICY = {
@@ -308,6 +308,8 @@ def validate_manifest(path: Path) -> dict:
             _require_string_list(task["context"], f"{label}.context")
         if "source_ref" in task:
             _validate_source_ref(task["source_ref"], f"{label}.source_ref")
+        if "professional_role" in task:
+            _require_non_empty_string(task["professional_role"], f"{label}.professional_role")
 
         ralph_tasks = task["ralph_tasks"]
         if not isinstance(ralph_tasks, list) or not ralph_tasks:
