@@ -258,6 +258,10 @@ def _merge_report_path(task_id: str) -> Path:
     return _report_path(task_id, "merge.json")
 
 
+def _fresh_worktree_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "fresh_worktree.json")
+
+
 def _path_mtime_ns(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -365,6 +369,52 @@ def _git_worktrees() -> list[dict]:
     if current:
         items.append(current)
     return items
+
+
+def _worktree_item(path: Path) -> dict | None:
+    desired_path = path.resolve()
+    for item in _git_worktrees():
+        worktree_path = Path(str(item.get("worktree") or "")).resolve()
+        if worktree_path == desired_path:
+            return {**item, "resolved_worktree": str(worktree_path)}
+    return None
+
+
+def _prepare_archive_destination(path: Path) -> None:
+    if path.exists():
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+        else:
+            raise RuntimeError(f"Archive destination already exists: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _archive_worktree_branch(branch: str, path: Path, archived_branch: str, archived_path: Path) -> dict:
+    archived: dict[str, str] = {}
+    worktree_item = _worktree_item(path)
+    if worktree_item is not None:
+        _prepare_archive_destination(archived_path)
+        move_result = _git(["worktree", "move", str(path), str(archived_path)])
+        if move_result.returncode != 0:
+            raise RuntimeError(
+                move_result.stderr.strip()
+                or move_result.stdout.strip()
+                or f"Failed to archive worktree {path}"
+            )
+        archived["archived_worktree"] = str(archived_path)
+    elif path.exists():
+        raise RuntimeError(f"Cannot archive unmanaged worktree path: {path}")
+
+    if branch and _ref_exists(branch):
+        rename_result = _git(["branch", "-m", branch, archived_branch])
+        if rename_result.returncode != 0:
+            raise RuntimeError(
+                rename_result.stderr.strip()
+                or rename_result.stdout.strip()
+                or f"Failed to archive branch {branch}"
+            )
+        archived["archived_branch"] = archived_branch
+    return archived
 
 
 def _ensure_worktree_checkout(branch: str, path: Path, base_branch: str) -> dict:
@@ -559,6 +609,164 @@ def ensure_task_workspace(manifest: dict, state: dict, task_id: str, mode: str) 
     task_state["summary"] = str(result.get("summary") or task_state.get("summary") or "").strip()
     action = str(result.get("action") or "workspace_provision_failed").strip()
     task_state["candidate_actions"] = [action]
+    return result
+
+
+def _record_fresh_worktree_report(task_id: str, payload: dict) -> str:
+    path = _fresh_worktree_report_path(task_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, source: str, reason: str) -> dict:
+    task_state = state["tasks"][task_id]
+    canonical_names = _task_names(manifest, task_id)
+    generation = int(task_state.get("fresh_worktree_generation") or 0) + 1
+    suffix = f"{generation:02d}"
+    archived_paths: dict[str, str] = {}
+    archived_branches: dict[str, str] = {}
+
+    try:
+        parent_archive = _archive_worktree_branch(
+            str(task_state.get("branch") or canonical_names["branch"]).strip(),
+            Path(str(task_state.get("worktree") or canonical_names["worktree"])),
+            f"{canonical_names['branch']}-archived-{suffix}",
+            RUNTIME_ROOT / "worktrees" / f"archived-{canonical_names['semantic_name']}-{suffix}",
+        )
+        repair_archive = _archive_worktree_branch(
+            str(task_state.get("repair_branch") or canonical_names["repair_branch"]).strip(),
+            Path(str(task_state.get("repair_worktree") or canonical_names["repair_worktree"])),
+            f"{canonical_names['repair_branch']}-archived-{suffix}",
+            RUNTIME_ROOT / "worktrees" / f"archived-repair-{canonical_names['semantic_name']}-{suffix}",
+        )
+        replay_archive = _archive_worktree_branch(
+            str(task_state.get("replay_branch") or canonical_names["replay_branch"]).strip(),
+            Path(str(task_state.get("replay_worktree") or canonical_names["replay_worktree"])),
+            f"{canonical_names['replay_branch']}-archived-{suffix}",
+            RUNTIME_ROOT / "worktrees" / f"archived-replay-{canonical_names['semantic_name']}-{suffix}",
+        )
+    except RuntimeError as exc:
+        result = {
+            "task_id": task_id,
+            "status": "blocked",
+            "action": "fresh_worktree_archive_failed",
+            "summary": str(exc),
+            "source": source,
+            "reason": reason,
+            "fresh_worktree_generation": int(task_state.get("fresh_worktree_generation") or 0),
+        }
+        result["report_path"] = _record_fresh_worktree_report(task_id, result)
+        task_state["status"] = "blocked"
+        task_state["summary"] = result["summary"]
+        task_state["candidate_actions"] = [result["action"]]
+        task_state["last_fresh_worktree_report_path"] = result["report_path"]
+        return result
+
+    if parent_archive.get("archived_worktree"):
+        archived_paths["archived_worktree"] = parent_archive["archived_worktree"]
+    if repair_archive.get("archived_worktree"):
+        archived_paths["archived_repair_worktree"] = repair_archive["archived_worktree"]
+    if replay_archive.get("archived_worktree"):
+        archived_paths["archived_replay_worktree"] = replay_archive["archived_worktree"]
+    if parent_archive.get("archived_branch"):
+        archived_branches["archived_branch"] = parent_archive["archived_branch"]
+    if repair_archive.get("archived_branch"):
+        archived_branches["archived_repair_branch"] = repair_archive["archived_branch"]
+    if replay_archive.get("archived_branch"):
+        archived_branches["archived_replay_branch"] = replay_archive["archived_branch"]
+
+    task_state["fresh_worktree_generation"] = generation
+    task_state.setdefault("fresh_worktree_history", []).append(
+        {
+            "generation": generation,
+            "source": source,
+            "reason": reason,
+            "created_at": _utc_now(),
+            "archived_worktree": parent_archive.get("archived_worktree", ""),
+            "archived_branch": parent_archive.get("archived_branch", ""),
+            "archived_repair_worktree": repair_archive.get("archived_worktree", ""),
+            "archived_repair_branch": repair_archive.get("archived_branch", ""),
+            "archived_replay_worktree": replay_archive.get("archived_worktree", ""),
+            "archived_replay_branch": replay_archive.get("archived_branch", ""),
+        }
+    )
+    task_state["branch"] = canonical_names["branch"]
+    task_state["repair_branch"] = canonical_names["repair_branch"]
+    task_state["replay_branch"] = canonical_names["replay_branch"]
+    task_state["worktree"] = canonical_names["worktree"]
+    task_state["repair_worktree"] = canonical_names["repair_worktree"]
+    task_state["replay_worktree"] = canonical_names["replay_worktree"]
+    task_state["allowed_write_roots"] = [canonical_names["worktree"]]
+    task_state["current_ralph_task"] = _task_manifest(manifest, task_id)["ralph_tasks"][0]["id"]
+    task_state["completed_ralph_tasks"] = []
+    task_state["ralph_commits"] = {}
+    task_state["current_prompt_path"] = ""
+    task_state["current_prompt_mode"] = ""
+    task_state["current_prompt_fingerprint"] = ""
+    task_state["last_dispatched_prompt_path"] = ""
+    task_state["last_dispatched_prompt_mode"] = ""
+    task_state["last_dispatched_prompt_fingerprint"] = ""
+    task_state["pending_commit"] = ""
+    task_state["needs_shared_fix"] = False
+    task_state["blocker_summary"] = ""
+    task_state["candidate_actions"] = []
+    task_state["supervisor_updates_pending"] = []
+    task_state["validator_pending"] = False
+    task_state["last_validator_outcome"] = ""
+    task_state["inconclusive_count"] = 0
+    task_state["parent_ready_to_merge"] = False
+    task_state["conflicted_paths"] = []
+    task_state["shared_conflict_class"] = ""
+    task_state["resolution_case_id"] = ""
+    task_state["resolution_case_fingerprint"] = ""
+    task_state["resolution_attempt_count"] = 0
+    task_state["resolution_attempts"] = []
+    task_state["resolution_scope"] = "execution"
+    task_state["spec_status"] = "frozen"
+    task_state["spec_invalidated_reason"] = ""
+    task_state["merge_commit"] = ""
+    task_state["merged_at"] = ""
+    task_state["complete_at"] = ""
+
+    workspace_result = ensure_task_workspace(manifest, state, task_id, "worker")
+    if not workspace_result.get("ready"):
+        result = {
+            "task_id": task_id,
+            "status": "blocked",
+            "action": str(workspace_result.get("action") or "workspace_provision_failed"),
+            "summary": str(workspace_result.get("summary") or "Failed to provision fresh worktree"),
+            "source": source,
+            "reason": reason,
+            "fresh_worktree_generation": generation,
+            "archived_paths": archived_paths,
+            "archived_branches": archived_branches,
+        }
+        result["report_path"] = _record_fresh_worktree_report(task_id, result)
+        task_state["status"] = "blocked"
+        task_state["summary"] = result["summary"]
+        task_state["candidate_actions"] = [result["action"]]
+        task_state["last_fresh_worktree_report_path"] = result["report_path"]
+        return result
+
+    summary = f"Provisioned fresh worktree after {source}: {reason or 'execution provenance reset'}"
+    result = {
+        "task_id": task_id,
+        "status": "running",
+        "action": "fresh_worktree_ready",
+        "summary": summary,
+        "source": source,
+        "reason": reason,
+        "fresh_worktree_generation": generation,
+        "archived_paths": archived_paths,
+        "archived_branches": archived_branches,
+        "branch": task_state["branch"],
+        "worktree": task_state["worktree"],
+    }
+    result["report_path"] = _record_fresh_worktree_report(task_id, result)
+    task_state["status"] = "running"
+    task_state["summary"] = summary
+    task_state["last_fresh_worktree_report_path"] = result["report_path"]
     return result
 
 
@@ -801,8 +1009,7 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
         return
 
     if route == "require_fresh_worktree":
-        task_state["status"] = "blocked"
-        task_state["candidate_actions"] = [route, "user_confirmation_required"]
+        provision_fresh_worktree(manifest, state, task_id, source="validator", reason=summary)
         return
 
     if route in {"gather_evidence", "retry_local"}:
@@ -1214,7 +1421,15 @@ def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str
         task_state["status"] = "repair_in_progress"
     elif action in {"retry_local", "resume_worker"}:
         task_state["status"] = "running"
-    elif action in {"manual_review", "auto_resolve_doc", "require_fresh_worktree"}:
+    elif action == "require_fresh_worktree":
+        provision_fresh_worktree(
+            manifest,
+            state,
+            task_id,
+            source="supervisor",
+            reason=str(task_state.get("summary") or "").strip(),
+        )
+    elif action in {"manual_review", "auto_resolve_doc"}:
         task_state["status"] = "blocked"
     return {
         "task_id": task_id,
@@ -1599,6 +1814,9 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("last_supervisor_apply_commit", "")
         task_state.setdefault("last_merge_report_path", "")
         task_state.setdefault("merge_commit", "")
+        task_state.setdefault("fresh_worktree_generation", 0)
+        task_state.setdefault("fresh_worktree_history", [])
+        task_state.setdefault("last_fresh_worktree_report_path", "")
         task_state.setdefault("ralph_commits", {})
         task_state.setdefault("parent_ready_to_merge", False)
         task_state.setdefault("merged_at", "")
@@ -1630,7 +1848,13 @@ def heartbeat(manifest: dict, state: dict) -> None:
             elif route == "launch_semantic_replay":
                 task_state["status"] = "semantic_replay_required"
             elif route == "require_fresh_worktree":
-                task_state["status"] = "blocked"
+                provision_fresh_worktree(
+                    manifest,
+                    state,
+                    task["id"],
+                    source="resolution",
+                    reason=str(task_state.get("summary") or "").strip(),
+                )
             else:
                 task_state["status"] = "blocked"
 

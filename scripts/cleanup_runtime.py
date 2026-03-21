@@ -65,6 +65,13 @@ def _collect_references(state: dict) -> tuple[set[str], set[Path], set[str]]:
             active_worktrees.add(Path(repair_worktree))
         if replay_worktree:
             active_worktrees.add(Path(replay_worktree))
+        for entry in task_state.get("fresh_worktree_history") or []:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("archived_worktree", "archived_repair_worktree", "archived_replay_worktree"):
+                archived = str(entry.get(key) or "").strip()
+                if archived:
+                    active_worktrees.add(Path(archived))
 
         if str(task_state.get("status") or "") in DONE_STATUSES:
             finished_worktree_ids.add(task_id)
