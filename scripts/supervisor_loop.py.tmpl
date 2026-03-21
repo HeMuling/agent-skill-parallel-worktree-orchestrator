@@ -21,6 +21,13 @@ INTERVAL_SECONDS = {{interval_seconds}}
 SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
 TMUX_HELPER = SCRIPTS_DIR / "tmux_codex_session.py"
 RESOLUTION_ATTEMPT_BUDGET = 3
+CONFLICT_CLASS_PRIORITY = {
+    "": 0,
+    "class_c": 1,
+    "class_a": 2,
+    "class_b": 3,
+    "unknown": 4,
+}
 
 
 def _utc_now() -> str:
@@ -160,7 +167,8 @@ def push_prompt(session: str, prompt_path: str) -> dict:
     )
 
 
-def render_task_prompt(task_id: str, mode: str | None = None) -> dict:
+def render_task_prompt(state: dict, task_id: str, mode: str | None = None) -> dict:
+    save_state(state)
     cmd = [
         "python3",
         str(SCRIPTS_DIR / "render_task_prompt.py"),
@@ -185,6 +193,7 @@ def request_supervisor_decision(
     candidate_actions_file: Path | None = None,
     conflict_summary_file: Path | None = None,
 ) -> dict:
+    save_state(state)
     ensure_supervisor_session(load_manifest(), state)
     cmd = [
         "python3",
@@ -205,11 +214,17 @@ def request_supervisor_decision(
         cmd.extend(["--conflict-summary-file", str(conflict_summary_file)])
     prompt_info = _run_json(cmd)
     push_prompt(str(state["supervisor_session"]), prompt_info["output"])
+    if task_id:
+        state.setdefault("tasks", {}).setdefault(task_id, {})["last_decision_id"] = decision_id
     return prompt_info
 
 
 def _report_path(task_id: str, name: str) -> Path:
     return RUNTIME_ROOT / "reports" / task_id / name
+
+
+def _supervisor_report_path(decision_id: str) -> Path:
+    return RUNTIME_ROOT / "reports" / "supervisor" / f"{decision_id}.json"
 
 
 def _worker_report_path(task_id: str, ralph_task_id: str) -> Path:
@@ -222,6 +237,14 @@ def _validator_report_path(task_id: str, ralph_task_id: str) -> Path:
 
 def _parent_report_path(task_id: str) -> Path:
     return _report_path(task_id, "parent.json")
+
+
+def _repair_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "repair.json")
+
+
+def _replay_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "semantic_replay.json")
 
 
 def _path_mtime_ns(path: Path) -> int:
@@ -264,6 +287,39 @@ def _task_dependencies_satisfied(task: dict, state: dict) -> bool:
         if dep_status not in {"merged", "complete"}:
             return False
     return True
+
+
+def _refresh_repo_root_dirty(state: dict) -> None:
+    result = subprocess.run(
+        ["git", "-C", str(_repo_root()), "status", "--porcelain"],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        state["repo_root_dirty"] = False
+        return
+    state["repo_root_dirty"] = bool(result.stdout.strip())
+
+
+def _git(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(_repo_root()), *args],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+
+
+def _git_lines(args: list[str]) -> list[str]:
+    result = _git(args)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _ref_exists(ref: str) -> bool:
+    return _git(["rev-parse", "--verify", ref]).returncode == 0
 
 
 def _read_json_if_exists(path: Path) -> dict | None:
@@ -361,6 +417,86 @@ def consume_parent_report(state: dict, task_id: str) -> dict:
         "consumed": True,
         "report_path": str(path),
         "ready_to_merge": task_state["parent_ready_to_merge"],
+    }
+
+
+def _resume_parent_task_after_shared_fix(task_state: dict, report: dict) -> None:
+    task_state["needs_shared_fix"] = False
+    task_state["blocker_summary"] = ""
+    task_state["candidate_actions"] = []
+    task_state["supervisor_updates_pending"] = []
+    retry_context = report.get("retry_context") or []
+    if isinstance(retry_context, str):
+        retry_context = [retry_context]
+    task_state["last_attempt"] = {
+        "summary": str(report.get("summary") or task_state.get("summary") or "").strip(),
+        "validation": [str(item) for item in retry_context if str(item).strip()],
+    }
+    if str(task_state.get("last_validator_outcome") or "").strip() == "passed":
+        task_state["status"] = "ready_to_merge"
+        task_state["parent_ready_to_merge"] = True
+    else:
+        task_state["status"] = "running"
+
+
+def consume_repair_report(state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    path = _repair_report_path(task_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_repair_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    task_state["last_repair_report_path"] = str(path)
+    task_state["last_repair_report_mtime_ns"] = mtime_ns
+    task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    status = str(report.get("status") or "").strip().lower()
+    replayed_paths = report.get("replayed_paths") or []
+    if replayed_paths:
+        task_state["conflicted_paths"] = [str(item) for item in replayed_paths if str(item).strip()]
+    if status == "ready_to_retry":
+        _resume_parent_task_after_shared_fix(task_state, report)
+    elif status == "needs_semantic_replay":
+        task_state["status"] = "semantic_replay_required"
+    elif status == "failed":
+        task_state["status"] = "blocked"
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "status": status,
+    }
+
+
+def consume_replay_report(state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    path = _replay_report_path(task_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_replay_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    task_state["last_replay_report_path"] = str(path)
+    task_state["last_replay_report_mtime_ns"] = mtime_ns
+    task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    replayed_paths = report.get("replayed_paths") or []
+    task_state["conflicted_paths"] = [str(item) for item in replayed_paths if str(item).strip()]
+    status = str(report.get("status") or "").strip().lower()
+    if status == "ready_to_retry":
+        _resume_parent_task_after_shared_fix(task_state, report)
+    elif status == "failed":
+        task_state["status"] = "blocked"
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "status": status,
     }
 
 
@@ -493,6 +629,58 @@ def _refresh_task_status_from_dependencies(manifest: dict, state: dict, task_id:
         task_state["status"] = "running"
 
 
+def _dispatch_mode(task_state: dict) -> str | None:
+    if bool(task_state.get("validator_pending")):
+        return "validator"
+    status = str(task_state.get("status") or "").strip()
+    if status in {"running", "failed", "pending"}:
+        return "worker"
+    if status == "blocked":
+        if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET and task_state.get("resolution_case_id"):
+            return None
+        return "worker"
+    if status == "repair_in_progress":
+        return "repair"
+    if status == "semantic_replay_required":
+        return "semantic_replay"
+    if status == "resolution_in_progress":
+        return "resolution"
+    return None
+
+
+def _session_for_mode(task_state: dict, mode: str) -> str:
+    if mode == "repair":
+        return str(task_state["repair_session"])
+    if mode == "semantic_replay":
+        return str(task_state["replay_session"])
+    if mode == "resolution":
+        return str(task_state["resolution_session"])
+    return str(task_state["session"])
+
+
+def _should_dispatch_prompt(task_state: dict, prompt_info: dict) -> bool:
+    path = str(prompt_info.get("output") or "")
+    mode = str(prompt_info.get("mode") or "")
+    fingerprint = str(prompt_info.get("prompt_fingerprint") or "")
+    return (
+        path != str(task_state.get("last_dispatched_prompt_path") or "")
+        or mode != str(task_state.get("last_dispatched_prompt_mode") or "")
+        or fingerprint != str(task_state.get("last_dispatched_prompt_fingerprint") or "")
+    )
+
+
+def _record_prompt_dispatch(task_state: dict, prompt_info: dict) -> None:
+    task_state["last_dispatched_prompt_path"] = str(prompt_info.get("output") or "")
+    task_state["last_dispatched_prompt_mode"] = str(prompt_info.get("mode") or "")
+    task_state["last_dispatched_prompt_fingerprint"] = str(prompt_info.get("prompt_fingerprint") or "")
+
+
+def _record_current_prompt(task_state: dict, prompt_info: dict) -> None:
+    task_state["current_prompt_path"] = str(prompt_info.get("output") or "")
+    task_state["current_prompt_mode"] = str(prompt_info.get("mode") or "")
+    task_state["current_prompt_fingerprint"] = str(prompt_info.get("prompt_fingerprint") or "")
+
+
 def _stable_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -577,9 +765,11 @@ def queue_resolution(manifest: dict, state: dict, task_id: str) -> dict:
             "attempt_count": attempts,
         }
 
-    prompt_info = render_task_prompt(task_id, "resolution")
+    prompt_info = render_task_prompt(state, task_id, "resolution")
     ensure_task_session(manifest, state, task_id, "resolution")
     push_prompt(str(task_state["resolution_session"]), prompt_info["output"])
+    _record_current_prompt(task_state, prompt_info)
+    _record_prompt_dispatch(task_state, prompt_info)
     attempt_index = attempts + 1
     task_state["status"] = "resolution_in_progress"
     task_state["resolution_attempt_count"] = attempt_index
@@ -671,6 +861,235 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
     }
 
 
+def _apply_task_updates(task_state: dict, updates: dict) -> None:
+    if not isinstance(updates, dict):
+        return
+    if str(updates.get("summary") or "").strip():
+        task_state["summary"] = str(updates["summary"]).strip()
+    if str(updates.get("supervisor_notes") or "").strip():
+        task_state["supervisor_notes"] = str(updates["supervisor_notes"]).strip()
+    if str(updates.get("resolution_scope") or "").strip():
+        task_state["resolution_scope"] = str(updates["resolution_scope"]).strip()
+    if str(updates.get("shared_conflict_class") or "").strip():
+        task_state["shared_conflict_class"] = str(updates["shared_conflict_class"]).strip()
+    conflicted_paths = updates.get("conflicted_paths")
+    if isinstance(conflicted_paths, list):
+        task_state["conflicted_paths"] = [str(item) for item in conflicted_paths if str(item).strip()]
+    candidate_actions = updates.get("candidate_actions")
+    if isinstance(candidate_actions, list):
+        task_state["candidate_actions"] = [str(item) for item in candidate_actions if str(item).strip()]
+
+
+def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    decision_id = str(task_state.get("last_decision_id") or "").strip()
+    if not decision_id:
+        return {"task_id": task_id, "consumed": False, "reason": "decision_not_requested"}
+
+    path = _supervisor_report_path(decision_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_supervisor_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    task_state["last_supervisor_report_path"] = str(path)
+    task_state["last_supervisor_report_mtime_ns"] = mtime_ns
+    _apply_task_updates(task_state, report.get("task_updates") or {})
+
+    reasons = report.get("reasons") or []
+    if not task_state.get("summary") and reasons:
+        task_state["summary"] = "; ".join(str(item).strip() for item in reasons if str(item).strip())
+
+    action = str(report.get("recommended_action") or "").strip()
+    if action == "manual_review" and not _allow_manual_review(manifest):
+        action = "launch_resolution"
+    task_state["candidate_actions"] = [action] if action else []
+
+    if action in {"normal_merge", "merge_now", "approve_merge", "mark_merged"}:
+        task_state["status"] = "ready_to_merge"
+        task_state["parent_ready_to_merge"] = True
+    elif action == "launch_resolution":
+        queue_resolution(manifest, state, task_id)
+    elif action == "launch_semantic_replay":
+        task_state["status"] = "semantic_replay_required"
+    elif action == "launch_repair":
+        task_state["status"] = "repair_in_progress"
+    elif action in {"retry_local", "resume_worker"}:
+        task_state["status"] = "running"
+    elif action in {"manual_review", "auto_resolve_doc", "require_fresh_worktree"}:
+        task_state["status"] = "blocked"
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "decision_id": decision_id,
+        "recommended_action": action,
+        "report_path": str(path),
+    }
+
+
+def _shared_conflict_class(conflicts: list[dict]) -> str:
+    highest = ""
+    for item in conflicts:
+        class_name = str(item.get("class") or "").strip()
+        if CONFLICT_CLASS_PRIORITY.get(class_name, 0) > CONFLICT_CLASS_PRIORITY.get(highest, 0):
+            highest = class_name
+    return highest
+
+
+def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    branch = str(task_state.get("branch") or "").strip()
+    if not branch:
+        return {
+            "task_id": task_id,
+            "allowed": False,
+            "action": "blocked_missing_branch",
+            "summary": "Merge preflight skipped because the task branch is missing",
+            "changed_paths": [],
+            "conflicted_paths": [],
+            "conflicts": [],
+            "shared_conflict_class": "",
+        }
+    if not _ref_exists(branch):
+        return {
+            "task_id": task_id,
+            "allowed": False,
+            "action": "blocked_missing_branch",
+            "summary": f"Merge preflight skipped because branch {branch!r} does not exist",
+            "changed_paths": [],
+            "conflicted_paths": [],
+            "conflicts": [],
+            "shared_conflict_class": "",
+        }
+
+    merge_base_result = _git(["merge-base", "HEAD", branch])
+    if merge_base_result.returncode != 0:
+        return {
+            "task_id": task_id,
+            "allowed": False,
+            "action": "blocked_missing_merge_base",
+            "summary": f"Merge preflight skipped because merge-base(HEAD, {branch}) failed",
+            "changed_paths": [],
+            "conflicted_paths": [],
+            "conflicts": [],
+            "shared_conflict_class": "",
+        }
+
+    merge_base = merge_base_result.stdout.strip()
+    changed_paths = _git_lines(["diff", "--name-only", f"{merge_base}..{branch}"])
+    repo_paths = _git_lines(["diff", "--name-only", f"{merge_base}..HEAD"])
+    conflicted_paths = [path for path in changed_paths if path in set(repo_paths)]
+    if not changed_paths:
+        return {
+            "task_id": task_id,
+            "allowed": True,
+            "action": "normal_merge",
+            "summary": "Merge preflight found no task-local diff to integrate",
+            "changed_paths": [],
+            "conflicted_paths": [],
+            "conflicts": [],
+            "shared_conflict_class": "",
+            "merge_base": merge_base,
+        }
+    if not conflicted_paths:
+        return {
+            "task_id": task_id,
+            "allowed": True,
+            "action": "normal_merge",
+            "summary": "Merge preflight found no overlapping changed paths; normal merge allowed",
+            "changed_paths": changed_paths,
+            "conflicted_paths": [],
+            "conflicts": [],
+            "shared_conflict_class": "",
+            "merge_base": merge_base,
+        }
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".paths", delete=False) as handle:
+        handle.write("\n".join(conflicted_paths) + "\n")
+        conflicts_path = Path(handle.name)
+    try:
+        classification = _run_json(
+            [
+                "python3",
+                str(SCRIPTS_DIR / "classify_merge_conflicts.py"),
+                "--manifest",
+                str(MANIFEST_PATH),
+                "--paths-file",
+                str(conflicts_path),
+            ]
+        )
+    finally:
+        conflicts_path.unlink(missing_ok=True)
+
+    overall_action = str(classification.get("overall_action") or "").strip() or "manual_review"
+    shared_conflict_class = _shared_conflict_class(classification.get("conflicts") or [])
+    summary_by_action = {
+        "auto_resolve_doc": "Merge preflight found Class A conflicts; supervisor-owned doc resolution is required",
+        "semantic_replay": "Merge preflight found Class B conflicts; semantic replay is required before merge",
+        "launch_resolution": "Merge preflight found unresolved conflicts that require the resolution lane",
+        "manual_review": "Merge preflight found unknown conflicts; supervisor review is required before merge",
+        "normal_merge": "Merge preflight classified the overlap as normal merge",
+    }
+    return {
+        "task_id": task_id,
+        "allowed": overall_action == "normal_merge",
+        "action": overall_action,
+        "summary": summary_by_action.get(overall_action, f"Merge preflight selected {overall_action}"),
+        "changed_paths": changed_paths,
+        "conflicted_paths": conflicted_paths,
+        "conflicts": classification.get("conflicts") or [],
+        "shared_conflict_class": shared_conflict_class,
+        "merge_base": merge_base,
+    }
+
+
+def _request_task_supervisor_decision(
+    state: dict,
+    *,
+    task_id: str,
+    kind: str,
+    candidate_actions: list[str],
+    conflict_summary: dict,
+) -> dict | None:
+    fingerprint = _stable_hash(
+        {
+            "task_id": task_id,
+            "kind": kind,
+            "candidate_actions": candidate_actions,
+            "conflict_summary": conflict_summary,
+        }
+    )
+    decision_id = f"{task_id}-{kind}-{fingerprint[:12]}"
+    task_state = state["tasks"][task_id]
+    if str(task_state.get("last_decision_id") or "").strip() == decision_id:
+        return None
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as actions_handle:
+        json.dump(candidate_actions, actions_handle, ensure_ascii=False, indent=2)
+        actions_handle.write("\n")
+        candidate_actions_path = Path(actions_handle.name)
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as summary_handle:
+            json.dump(conflict_summary, summary_handle, ensure_ascii=False, indent=2)
+            summary_handle.write("\n")
+            conflict_summary_path = Path(summary_handle.name)
+        try:
+            return request_supervisor_decision(
+                state,
+                decision_id=decision_id,
+                task_id=task_id,
+                candidate_actions_file=candidate_actions_path,
+                conflict_summary_file=conflict_summary_path,
+            )
+        finally:
+            conflict_summary_path.unlink(missing_ok=True)
+    finally:
+        candidate_actions_path.unlink(missing_ok=True)
+
+
 def ensure_state_defaults(manifest: dict, state: dict) -> None:
     tasks = state.setdefault("tasks", {})
     state.setdefault("supervisor_session", "orch-supervisor")
@@ -694,15 +1113,24 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("replay_session", names["replay_session"])
         task_state.setdefault("resolution_session", names["resolution_session"])
         task_state.setdefault("current_prompt_path", "")
+        task_state.setdefault("current_prompt_mode", "")
+        task_state.setdefault("current_prompt_fingerprint", "")
         task_state.setdefault("last_report_path", "")
         task_state.setdefault("last_report_mtime_ns", 0)
         task_state.setdefault("last_parent_report_path", "")
         task_state.setdefault("last_parent_report_mtime_ns", 0)
+        task_state.setdefault("last_repair_report_path", "")
+        task_state.setdefault("last_repair_report_mtime_ns", 0)
+        task_state.setdefault("last_replay_report_path", "")
+        task_state.setdefault("last_replay_report_mtime_ns", 0)
         task_state.setdefault("branch", names["branch"])
         task_state.setdefault("repair_branch", names["repair_branch"])
         task_state.setdefault("replay_branch", names["replay_branch"])
         task_state.setdefault("conflicted_paths", [])
+        task_state.setdefault("shared_conflict_class", "")
         task_state.setdefault("last_decision_id", "")
+        task_state.setdefault("last_supervisor_report_path", "")
+        task_state.setdefault("last_supervisor_report_mtime_ns", 0)
         task_state.setdefault("resolution_case_id", "")
         task_state.setdefault("resolution_case_fingerprint", "")
         task_state.setdefault("resolution_attempt_count", 0)
@@ -724,12 +1152,18 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("supervisor_updates_pending", [])
         task_state.setdefault("ralph_commits", {})
         task_state.setdefault("parent_ready_to_merge", False)
+        task_state.setdefault("merged_at", "")
+        task_state.setdefault("complete_at", "")
+        task_state.setdefault("last_dispatched_prompt_path", "")
+        task_state.setdefault("last_dispatched_prompt_mode", "")
+        task_state.setdefault("last_dispatched_prompt_fingerprint", "")
     state.setdefault("repo_root_dirty", False)
     state["updated_at"] = _utc_now()
 
 
 def heartbeat(manifest: dict, state: dict) -> None:
     ensure_state_defaults(manifest, state)
+    _refresh_repo_root_dirty(state)
     ensure_supervisor_session(manifest, state)
     for task in manifest.get("tasks", []):
         _refresh_task_status_from_dependencies(manifest, state, task["id"])
@@ -737,6 +1171,7 @@ def heartbeat(manifest: dict, state: dict) -> None:
         consume_parent_report(state, task["id"])
         consume_validator_report(manifest, state, task["id"])
         resolution_result = consume_resolution_report(state, task["id"])
+        consume_supervisor_decision_report(manifest, state, task["id"])
         if resolution_result.get("consumed") and resolution_result.get("resolved"):
             task_state = state["tasks"][task["id"]]
             route = str(resolution_result.get("recommended_action") or "").strip()
@@ -752,34 +1187,74 @@ def heartbeat(manifest: dict, state: dict) -> None:
 
 
 def route_merges(manifest: dict, state: dict) -> None:
-    # Fill in repo-specific merge gating here.
+    if state.get("repo_root_dirty"):
+        return None
+    for task in manifest.get("tasks", []):
+        task_state = state["tasks"][task["id"]]
+        status = str(task_state.get("status") or "")
+        if status == "ready_to_merge":
+            if not bool(task_state.get("parent_ready_to_merge")):
+                continue
+            preflight = _merge_preflight(manifest, state, task["id"])
+            task_state["conflicted_paths"] = preflight.get("conflicted_paths") or []
+            task_state["shared_conflict_class"] = str(preflight.get("shared_conflict_class") or "")
+            action = str(preflight.get("action") or "").strip()
+            task_state["candidate_actions"] = [action] if action else []
+            task_state["summary"] = str(preflight.get("summary") or task_state.get("summary") or "").strip()
+            if action == "normal_merge":
+                task_state["status"] = "merged"
+                task_state["merged_at"] = _utc_now()
+            elif action == "semantic_replay":
+                task_state["status"] = "semantic_replay_required"
+            elif action == "launch_resolution":
+                queue_resolution(manifest, state, task["id"])
+            else:
+                task_state["status"] = "blocked"
+                _request_task_supervisor_decision(
+                    state,
+                    task_id=task["id"],
+                    kind="merge-preflight",
+                    candidate_actions=task_state["candidate_actions"],
+                    conflict_summary={
+                        "merge_base": preflight.get("merge_base"),
+                        "shared_conflict_class": task_state.get("shared_conflict_class"),
+                        "conflicted_paths": task_state.get("conflicted_paths") or [],
+                        "conflicts": preflight.get("conflicts") or [],
+                    },
+                )
+        elif status == "merged":
+            task_state["status"] = "complete"
+            task_state["complete_at"] = _utc_now()
     return None
 
 
 def route_repairs(manifest: dict, state: dict) -> None:
-    # Fill in repo-specific repair / replay routing here.
+    if state.get("repo_root_dirty"):
+        return None
+    for task in manifest.get("tasks", []):
+        task_state = state["tasks"][task["id"]]
+        status = str(task_state.get("status") or "")
+        if status == "repair_in_progress":
+            consume_repair_report(state, task["id"])
+        elif status == "semantic_replay_required":
+            consume_replay_report(state, task["id"])
     return None
 
 
 def render_prompts(manifest: dict, state: dict) -> None:
     for task in manifest.get("tasks", []):
         task_state = state.get("tasks", {}).get(task["id"], {})
-        status = str(task_state.get("status") or "pending")
-        if bool(task_state.get("validator_pending")):
-            render_task_prompt(task["id"], "validator")
+        mode = _dispatch_mode(task_state)
+        if mode is None:
             continue
-        if status in {"running", "failed", "pending"}:
-            render_task_prompt(task["id"], "worker")
-        elif status == "blocked":
-            if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET and task_state.get("resolution_case_id"):
-                continue
-            render_task_prompt(task["id"], "worker")
-        elif status == "repair_in_progress":
-            render_task_prompt(task["id"], "repair")
-        elif status == "semantic_replay_required":
-            render_task_prompt(task["id"], "semantic_replay")
-        elif status == "resolution_in_progress":
-            render_task_prompt(task["id"], "resolution")
+        prompt_info = render_task_prompt(state, task["id"], mode)
+        task_state = state.get("tasks", {}).get(task["id"], {})
+        _record_current_prompt(task_state, prompt_info)
+        if not _should_dispatch_prompt(task_state, prompt_info):
+            continue
+        ensure_task_session(manifest, state, task["id"], mode)
+        push_prompt(_session_for_mode(task_state, mode), prompt_info["output"])
+        _record_prompt_dispatch(task_state, prompt_info)
 
 
 def render_snapshots(manifest: dict, state: dict) -> None:
@@ -822,6 +1297,7 @@ def run_once() -> None:
     heartbeat(manifest, state)
     save_state(state)
     render_prompts(manifest, state)
+    save_state(state)
     state = load_state()
     route_merges(manifest, state)
     route_repairs(manifest, state)

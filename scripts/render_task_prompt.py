@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -29,6 +30,10 @@ def _render_template(template: str, values: dict[str, str]) -> str:
     for key, value in values.items():
         rendered = rendered.replace(f"{{{{{key}}}}}", value)
     return rendered
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _bullet_list(items: list[str], *, empty: str = "- None") -> str:
@@ -602,6 +607,8 @@ def main() -> None:
         tasks = state.setdefault("tasks", {})
         state_task = tasks.setdefault(task["id"], {})
         state_task["current_prompt_path"] = str(output_path)
+        state_task["current_prompt_mode"] = mode
+        state_task["current_prompt_fingerprint"] = _sha256_text(rendered)
         args.state.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     result = {
@@ -611,6 +618,7 @@ def main() -> None:
         "template": str(template_path),
         "output": str(output_path),
         "report_path": str(report_path),
+        "prompt_fingerprint": _sha256_text(rendered),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
