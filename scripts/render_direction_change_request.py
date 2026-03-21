@@ -16,6 +16,10 @@ def _load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _write_json(path: Path, payload: dict) -> None:
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -115,8 +119,14 @@ def main() -> None:
 
     json_out.parent.mkdir(parents=True, exist_ok=True)
     md_out.parent.mkdir(parents=True, exist_ok=True)
-    json_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json(json_out, payload)
     md_out.write_text(markdown, encoding="utf-8")
+    fingerprint = _sha256_text(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+
+    task_state["last_direction_change_request_json_path"] = str(json_out)
+    task_state["last_direction_change_request_md_path"] = str(md_out)
+    task_state["last_direction_change_request_fingerprint"] = fingerprint
+    _write_json(args.state, state)
 
     print(
         json.dumps(
@@ -124,7 +134,7 @@ def main() -> None:
                 "task_id": args.task_id,
                 "json_path": str(json_out),
                 "md_path": str(md_out),
-                "fingerprint": _sha256_text(json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+                "fingerprint": fingerprint,
             },
             ensure_ascii=False,
             indent=2,

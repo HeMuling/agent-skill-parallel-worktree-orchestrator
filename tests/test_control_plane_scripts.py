@@ -445,6 +445,7 @@ class ConfirmationScriptTests(unittest.TestCase):
             request_json = Path(rendered["json_path"])
             request_md = Path(rendered["md_path"])
             packet = json.loads(request_json.read_text(encoding="utf-8"))
+            rendered_state = json.loads(state.read_text(encoding="utf-8"))
 
             confirmed = run_script(
                 "confirm_manifest_review.py",
@@ -462,9 +463,92 @@ class ConfirmationScriptTests(unittest.TestCase):
             self.assertTrue(request_md.exists())
             self.assertEqual(packet["artifact_kind"], "manifest_review_request")
             self.assertEqual(packet["items"][0]["field_path"], "model")
+            self.assertEqual(rendered_state["last_manifest_review_request_json_path"], str(request_json))
+            self.assertEqual(rendered_state["last_manifest_review_request_md_path"], str(request_md))
+            self.assertEqual(rendered_state["last_manifest_review_request_fingerprint"], rendered["fingerprint"])
             self.assertFalse(updated_state["manifest_review_required"])
             self.assertEqual(updated_state["manifest_review_confirmation_note"], "reviewed defaults")
             self.assertEqual(confirmed["confirmation_source"], "operator-session")
+
+    def test_render_confirmation_request_updates_task_state_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+            payload = bootstrap_manifest_payload(tmp)
+            write_json(manifest, payload)
+            write_json(
+                state,
+                {
+                    "tasks": {
+                        "t1": {
+                            "status": "blocked",
+                            "spec_status": "frozen",
+                            "spec_version": "v0001",
+                            "confirmation_required": True,
+                            "confirmation_reason": "initial_frozen_spec",
+                        }
+                    }
+                },
+            )
+
+            rendered = run_script(
+                "render_confirmation_request.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--task-id",
+                "t1",
+            )
+
+            updated_state = json.loads(state.read_text(encoding="utf-8"))
+            task_state = updated_state["tasks"]["t1"]
+
+        self.assertEqual(task_state["last_confirmation_request_json_path"], rendered["json_path"])
+        self.assertEqual(task_state["last_confirmation_request_md_path"], rendered["md_path"])
+        self.assertEqual(task_state["last_confirmation_request_fingerprint"], rendered["fingerprint"])
+
+    def test_render_direction_change_request_updates_task_state_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+            payload = bootstrap_manifest_payload(tmp)
+            write_json(manifest, payload)
+            write_json(
+                state,
+                {
+                    "tasks": {
+                        "t1": {
+                            "status": "blocked",
+                            "spec_status": "frozen",
+                            "spec_version": "v0001",
+                            "direction_change_confirmation_required": True,
+                            "pending_direction_change_action": "require_fresh_worktree",
+                            "pending_direction_change_source": "validator",
+                            "pending_direction_change_summary": "Fresh worktree required after invalidation",
+                        }
+                    }
+                },
+            )
+
+            rendered = run_script(
+                "render_direction_change_request.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--task-id",
+                "t1",
+            )
+
+            updated_state = json.loads(state.read_text(encoding="utf-8"))
+            task_state = updated_state["tasks"]["t1"]
+
+        self.assertEqual(task_state["last_direction_change_request_json_path"], rendered["json_path"])
+        self.assertEqual(task_state["last_direction_change_request_md_path"], rendered["md_path"])
+        self.assertEqual(task_state["last_direction_change_request_fingerprint"], rendered["fingerprint"])
 
     def test_confirm_task_spec_marks_freeze_artifact_and_unblocks_task(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -580,6 +664,65 @@ class ConfirmationScriptTests(unittest.TestCase):
 
 
 class StatusSnapshotScriptTests(unittest.TestCase):
+    def test_status_snapshot_sees_manifest_review_packet_after_manual_render(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+            json_out = tmp / "status_snapshot.json"
+            md_out = tmp / "status_snapshot.md"
+
+            write_json(
+                manifest,
+                {
+                    "project": "demo",
+                    "workdir": str(tmp),
+                    "tasks": [{"id": "task-1", "risk_level": "high", "tripwire_sensitive": True}],
+                },
+            )
+            write_json(
+                state,
+                {
+                    "manifest_review_required": True,
+                    "manifest_review_items": [
+                        {
+                            "field_path": "model",
+                            "summary": "Default agent model for the orchestration run",
+                            "current_value": "gpt-5.4",
+                            "review_reason": "defaulted",
+                        }
+                    ],
+                    "manifest_review_notes": ["Tripwire-sensitive tasks are present: task-1"],
+                    "tasks": {},
+                },
+            )
+
+            rendered = run_script(
+                "render_manifest_review.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+            )
+            run_script(
+                "render_status_snapshot.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--json-out",
+                json_out,
+                "--md-out",
+                md_out,
+                parse_json=False,
+            )
+            snapshot = json.loads(json_out.read_text(encoding="utf-8"))
+
+        gate = snapshot["operator_gates"][0]
+        self.assertEqual(gate["kind"], "manifest_review")
+        self.assertEqual(gate["request_json_path"], rendered["json_path"])
+        self.assertEqual(gate["request_md_path"], rendered["md_path"])
+
     def test_status_snapshot_lists_operator_gates(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -599,6 +742,7 @@ class StatusSnapshotScriptTests(unittest.TestCase):
                 state,
                 {
                     "manifest_review_required": True,
+                    "last_manifest_review_request_json_path": str(tmp / "reports" / "operator" / "manifest_review.json"),
                     "last_manifest_review_request_md_path": str(tmp / "prompts" / "operator" / "manifest_review.md"),
                     "tasks": {
                         "task-1": {
@@ -606,10 +750,16 @@ class StatusSnapshotScriptTests(unittest.TestCase):
                             "spec_status": "frozen",
                             "spec_version": "v0001",
                             "confirmation_required": True,
+                            "last_confirmation_request_json_path": str(
+                                tmp / "reports" / "task-1" / "confirmation_request.json"
+                            ),
                             "last_confirmation_request_md_path": str(
                                 tmp / "prompts" / "task-1" / "confirmation_request.md"
                             ),
                             "direction_change_confirmation_required": True,
+                            "last_direction_change_request_json_path": str(
+                                tmp / "reports" / "task-1" / "direction_change_request.json"
+                            ),
                             "last_direction_change_request_md_path": str(
                                 tmp / "prompts" / "task-1" / "direction_change_request.md"
                             ),
@@ -644,6 +794,14 @@ class StatusSnapshotScriptTests(unittest.TestCase):
         self.assertIn("manifest_review", gate_kinds)
         self.assertIn("spec_confirmation", gate_kinds)
         self.assertIn("direction_change", gate_kinds)
+        self.assertEqual(
+            snapshot["operator_gates"][1]["request_json_path"],
+            str(tmp / "reports" / "task-1" / "confirmation_request.json"),
+        )
+        self.assertEqual(
+            snapshot["operator_gates"][2]["request_json_path"],
+            str(tmp / "reports" / "task-1" / "direction_change_request.json"),
+        )
         self.assertIn("Operator Gates", markdown)
         self.assertIn("same_worktree_remediation", markdown)
 

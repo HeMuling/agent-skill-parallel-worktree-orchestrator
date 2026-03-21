@@ -45,8 +45,10 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "criteria_packet_path": task_state.get("last_criteria_packet_path", ""),
                 "validation_report_path": task_state.get("last_validation_report_path", ""),
                 "decision_log_path": task_state.get("decision_log_path", ""),
+                "confirmation_request_json_path": task_state.get("last_confirmation_request_json_path", ""),
                 "confirmation_request_md_path": task_state.get("last_confirmation_request_md_path", ""),
                 "confirmation_required": bool(task_state.get("confirmation_required", False)),
+                "direction_change_request_json_path": task_state.get("last_direction_change_request_json_path", ""),
                 "direction_change_request_md_path": task_state.get("last_direction_change_request_md_path", ""),
                 "direction_change_confirmation_required": bool(
                     task_state.get("direction_change_confirmation_required", False)
@@ -85,7 +87,7 @@ def _operator_gates(state: dict, items: list[dict]) -> list[dict]:
                     "task_id": item["id"],
                     "summary": f"Task {item['id']} waits on frozen-spec confirmation",
                     "request_md_path": item.get("confirmation_request_md_path") or "",
-                    "request_json_path": "",
+                    "request_json_path": item.get("confirmation_request_json_path") or "",
                 }
             )
         if item.get("direction_change_confirmation_required"):
@@ -95,7 +97,7 @@ def _operator_gates(state: dict, items: list[dict]) -> list[dict]:
                     "task_id": item["id"],
                     "summary": f"Task {item['id']} waits on direction-change confirmation",
                     "request_md_path": item.get("direction_change_request_md_path") or "",
-                    "request_json_path": "",
+                    "request_json_path": item.get("direction_change_request_json_path") or "",
                 }
             )
     return gates
