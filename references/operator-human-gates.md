@@ -69,6 +69,23 @@ For `manifest_review`, the default fallback is conservative:
 - Do not silently keep ambiguous values just because the manifest validates.
 - Do not re-ask for values that are already explicit and clearly user-chosen.
 
+### Runtime artifacts
+
+The minimal runtime now materializes a repo-local manifest-review packet:
+
+- `.orchestrator/prompts/operator/manifest_review.md`
+- `.orchestrator/reports/operator/manifest_review.json`
+
+Apply the user's approval with:
+
+```bash
+python3 .orchestrator/scripts/confirm_manifest_review.py \
+  --manifest .orchestrator/manifest.json \
+  --state .orchestrator/runtime-state.json
+```
+
+`status_snapshot` also exposes this under `operator_gates`, so the top-top session has one stable place to look for pending operator review.
+
 ## 2. Runtime Human Gates
 
 ### Gate A: Frozen Spec Confirmation

@@ -756,6 +756,94 @@ def _sync_spec_confirmation_state(manifest: dict, state: dict, task_id: str) -> 
         task_state["confirmation_reason"] = "initial_frozen_spec"
 
 
+def _manifest_review_pending(state: dict) -> bool:
+    return bool(state.get("manifest_review_required"))
+
+
+def _manifest_review_items_from_manifest(manifest: dict) -> list[dict]:
+    supervisor = manifest.get("supervisor") or {}
+    return [
+        {
+            "field_path": "base_branch",
+            "summary": "Base branch for integration and merge routing",
+            "current_value": manifest.get("base_branch"),
+            "review_reason": "explicit",
+        },
+        {
+            "field_path": "model",
+            "summary": "Default agent model for the orchestration run",
+            "current_value": manifest.get("model"),
+            "review_reason": "explicit",
+        },
+        {
+            "field_path": "reasoning_effort",
+            "summary": "Default reasoning effort for orchestrator-owned sessions",
+            "current_value": manifest.get("reasoning_effort"),
+            "review_reason": "explicit",
+        },
+        {
+            "field_path": "supervisor.max_parallel_tasks",
+            "summary": "Maximum number of parent tasks the supervisor may run concurrently",
+            "current_value": supervisor.get("max_parallel_tasks"),
+            "review_reason": "explicit",
+        },
+        {
+            "field_path": "supervisor.allow_manual_review",
+            "summary": "Whether manual-review actions remain available in runtime routing",
+            "current_value": supervisor.get("allow_manual_review"),
+            "review_reason": "explicit",
+        },
+    ]
+
+
+def _manifest_review_notes_from_manifest(manifest: dict) -> list[str]:
+    notes: list[str] = []
+    high_risk_tasks = [
+        str(task.get("id") or "").strip()
+        for task in manifest.get("tasks", [])
+        if str(task.get("risk_level") or "").strip().lower() == "high"
+    ]
+    if high_risk_tasks:
+        notes.append("High-risk tasks require extra operator attention: " + ", ".join(high_risk_tasks))
+    tripwire_tasks = [
+        str(task.get("id") or "").strip()
+        for task in manifest.get("tasks", [])
+        if bool(task.get("tripwire_sensitive"))
+    ]
+    if tripwire_tasks:
+        notes.append("Tripwire-sensitive tasks are present: " + ", ".join(tripwire_tasks))
+    return notes
+
+
+def _refresh_manifest_review_request(manifest: dict, state: dict) -> None:
+    if not _manifest_review_pending(state):
+        return
+    save_state(state)
+    try:
+        result = _run_json(
+            [
+                "python3",
+                str(SCRIPTS_DIR / "render_manifest_review.py"),
+                "--manifest",
+                str(MANIFEST_PATH),
+                "--state",
+                str(STATE_PATH),
+            ]
+        )
+    except subprocess.CalledProcessError as exc:
+        state["supervisor_notes"] = exc.stderr.strip() or exc.stdout.strip() or "Failed to render manifest review request"
+        return
+    state["last_manifest_review_request_json_path"] = str(
+        result.get("json_path") or state.get("last_manifest_review_request_json_path") or ""
+    )
+    state["last_manifest_review_request_md_path"] = str(
+        result.get("md_path") or state.get("last_manifest_review_request_md_path") or ""
+    )
+    state["last_manifest_review_request_fingerprint"] = str(
+        result.get("fingerprint") or state.get("last_manifest_review_request_fingerprint") or ""
+    )
+
+
 def _confirmation_gate_summary(task_state: dict) -> str:
     reason = str(task_state.get("confirmation_reason") or "").strip()
     if reason == "initial_frozen_spec":
@@ -2924,6 +3012,8 @@ def _execute_merge(manifest: dict, state: dict, task_id: str) -> dict:
 
 
 def apply_supervisor_updates(manifest: dict, state: dict) -> None:
+    if _manifest_review_pending(state):
+        return None
     if state.get("repo_root_dirty"):
         return None
     for task in manifest.get("tasks", []):
@@ -2977,6 +3067,19 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
     tasks = state.setdefault("tasks", {})
     state.setdefault("supervisor_session", "orch-supervisor")
     state.setdefault("name_registry_path", str(RUNTIME_ROOT / "name-registry.json"))
+    state.setdefault("manifest_review_required", True)
+    state.setdefault("manifest_review_items", [])
+    state.setdefault("manifest_review_notes", [])
+    state.setdefault("manifest_review_completed_at", "")
+    state.setdefault("manifest_review_confirmation_source", "")
+    state.setdefault("manifest_review_confirmation_note", "")
+    state.setdefault("last_manifest_review_request_json_path", "")
+    state.setdefault("last_manifest_review_request_md_path", "")
+    state.setdefault("last_manifest_review_request_fingerprint", "")
+    if not state.get("manifest_review_items"):
+        state["manifest_review_items"] = _manifest_review_items_from_manifest(manifest)
+    if not state.get("manifest_review_notes"):
+        state["manifest_review_notes"] = _manifest_review_notes_from_manifest(manifest)
     for task in manifest.get("tasks", []):
         task_state = tasks.setdefault(task["id"], {})
         names = _task_names(manifest, task["id"], task_state)
@@ -3092,6 +3195,9 @@ def heartbeat(manifest: dict, state: dict) -> None:
     ensure_state_defaults(manifest, state)
     _refresh_repo_root_dirty(state)
     ensure_supervisor_session(manifest, state)
+    _refresh_manifest_review_request(manifest, state)
+    if _manifest_review_pending(state):
+        return
     for task in manifest.get("tasks", []):
         _sync_spec_confirmation_state(manifest, state, task["id"])
         _sync_task_artifacts(manifest, state, task["id"])
@@ -3199,6 +3305,8 @@ def heartbeat(manifest: dict, state: dict) -> None:
 
 
 def route_merges(manifest: dict, state: dict) -> None:
+    if _manifest_review_pending(state):
+        return None
     if state.get("repo_root_dirty"):
         return None
     for task in manifest.get("tasks", []):
@@ -3279,6 +3387,8 @@ def route_merges(manifest: dict, state: dict) -> None:
 
 
 def route_repairs(manifest: dict, state: dict) -> None:
+    if _manifest_review_pending(state):
+        return None
     if state.get("repo_root_dirty"):
         return None
     for task in manifest.get("tasks", []):
@@ -3292,6 +3402,8 @@ def route_repairs(manifest: dict, state: dict) -> None:
 
 
 def render_prompts(manifest: dict, state: dict) -> None:
+    if _manifest_review_pending(state):
+        return None
     for task in manifest.get("tasks", []):
         task_state = state.get("tasks", {}).get(task["id"], {})
         mode = _dispatch_mode(task_state)

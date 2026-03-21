@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Render a manifest-review request packet."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def _load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _render_current_value(value: object) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if value is None:
+        return "n/a"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--json-out", type=Path)
+    parser.add_argument("--md-out", type=Path)
+    args = parser.parse_args()
+
+    manifest = _load_json(args.manifest)
+    state = _load_json(args.state)
+    runtime_root = Path(manifest.get("workdir") or args.manifest.parent)
+
+    json_out = args.json_out or (runtime_root / "reports" / "operator" / "manifest_review.json")
+    md_out = args.md_out or (runtime_root / "prompts" / "operator" / "manifest_review.md")
+    confirm_command = (
+        f"python3 {runtime_root / 'scripts' / 'confirm_manifest_review.py'} "
+        f"--manifest {args.manifest} --state {args.state}"
+    )
+
+    items = []
+    for item in state.get("manifest_review_items") or []:
+        if not isinstance(item, dict):
+            continue
+        items.append(
+            {
+                "field_path": str(item.get("field_path") or "").strip(),
+                "summary": str(item.get("summary") or "").strip(),
+                "review_reason": str(item.get("review_reason") or "").strip() or "explicit",
+                "current_value": item.get("current_value"),
+            }
+        )
+
+    notes = [str(item).strip() for item in state.get("manifest_review_notes") or [] if str(item).strip()]
+    payload = {
+        "artifact_kind": "manifest_review_request",
+        "project": str(manifest.get("project") or ""),
+        "runtime_root": str(runtime_root),
+        "review_required": bool(state.get("manifest_review_required")),
+        "items": items,
+        "notes": notes,
+        "requested_at": _utc_now(),
+        "confirm_command": confirm_command,
+    }
+
+    lines = [
+        "# Manifest Review",
+        "",
+        f"- Project: `{payload['project'] or 'unknown'}`",
+        f"- Runtime root: `{payload['runtime_root']}`",
+        f"- Review required: `{str(payload['review_required']).lower()}`",
+        "",
+        "## Behavior-Sensitive Fields",
+    ]
+    if items:
+        for item in items:
+            lines.append(
+                "- "
+                + f"`{item['field_path']}` = `{_render_current_value(item['current_value'])}` "
+                + f"({item['review_reason']}; {item['summary']})"
+            )
+    else:
+        lines.append("- None")
+
+    lines.extend(["", "## Operator Notes"])
+    if notes:
+        lines.extend(f"- {note}" for note in notes)
+    else:
+        lines.append("- None")
+
+    lines.extend(["", "## Confirm Command", f"`{confirm_command}`", ""])
+    markdown = "\n".join(lines)
+
+    json_out.parent.mkdir(parents=True, exist_ok=True)
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    md_out.write_text(markdown, encoding="utf-8")
+
+    print(
+        json.dumps(
+            {
+                "json_path": str(json_out),
+                "md_path": str(md_out),
+                "fingerprint": _sha256_text(json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

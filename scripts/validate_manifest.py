@@ -77,6 +77,13 @@ DEFAULT_MAX_PARALLEL_TASKS = 6
 DEFAULT_ALLOW_MANUAL_REVIEW = False
 ALLOWED_REASONING_EFFORTS = {"low", "medium", "high", "xhigh"}
 SEMANTIC_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+MANIFEST_REVIEW_FIELD_SPECS = (
+    ("base_branch", "Base branch for integration and merge routing"),
+    ("model", "Default agent model for the orchestration run"),
+    ("reasoning_effort", "Default reasoning effort for orchestrator-owned sessions"),
+    ("supervisor.max_parallel_tasks", "Maximum number of parent tasks the supervisor may run concurrently"),
+    ("supervisor.allow_manual_review", "Whether manual-review actions remain available in runtime routing"),
+)
 
 
 def _fail(message: str) -> None:
@@ -198,6 +205,50 @@ def apply_manifest_defaults(manifest: dict) -> dict:
             normalized_supervisor["allow_manual_review"] = DEFAULT_ALLOW_MANUAL_REVIEW
         normalized["supervisor"] = normalized_supervisor
     return normalized
+
+
+def _lookup_field(payload: dict, dotted_path: str) -> object:
+    current: object = payload
+    for part in dotted_path.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return None
+        current = current[part]
+    return current
+
+
+def build_manifest_review_items(original_manifest: dict, normalized_manifest: dict) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    for field_path, summary in MANIFEST_REVIEW_FIELD_SPECS:
+        original_value = _lookup_field(original_manifest, field_path)
+        current_value = _lookup_field(normalized_manifest, field_path)
+        items.append(
+            {
+                "field_path": field_path,
+                "summary": summary,
+                "current_value": current_value,
+                "review_reason": "defaulted" if original_value is None else "explicit",
+            }
+        )
+    return items
+
+
+def build_manifest_review_notes(manifest: dict) -> list[str]:
+    notes: list[str] = []
+    high_risk_tasks = [
+        str(task.get("id") or "").strip()
+        for task in manifest.get("tasks", [])
+        if str(task.get("risk_level") or "").strip().lower() == "high"
+    ]
+    if high_risk_tasks:
+        notes.append("High-risk tasks require extra operator attention: " + ", ".join(high_risk_tasks))
+    tripwire_tasks = [
+        str(task.get("id") or "").strip()
+        for task in manifest.get("tasks", [])
+        if bool(task.get("tripwire_sensitive"))
+    ]
+    if tripwire_tasks:
+        notes.append("Tripwire-sensitive tasks are present: " + ", ".join(tripwire_tasks))
+    return notes
 
 
 def validate_manifest(path: Path) -> dict:

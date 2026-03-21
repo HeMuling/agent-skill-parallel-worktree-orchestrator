@@ -46,6 +46,7 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "validation_report_path": task_state.get("last_validation_report_path", ""),
                 "decision_log_path": task_state.get("decision_log_path", ""),
                 "confirmation_request_md_path": task_state.get("last_confirmation_request_md_path", ""),
+                "confirmation_required": bool(task_state.get("confirmation_required", False)),
                 "direction_change_request_md_path": task_state.get("last_direction_change_request_md_path", ""),
                 "direction_change_confirmation_required": bool(
                     task_state.get("direction_change_confirmation_required", False)
@@ -62,6 +63,42 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
     return items
 
 
+def _operator_gates(state: dict, items: list[dict]) -> list[dict]:
+    gates: list[dict] = []
+    if bool(state.get("manifest_review_required")):
+        gates.append(
+            {
+                "kind": "manifest_review",
+                "scope": "runtime",
+                "summary": "Manifest review must be confirmed before the first real run",
+                "request_md_path": str(state.get("last_manifest_review_request_md_path") or ""),
+                "request_json_path": str(state.get("last_manifest_review_request_json_path") or ""),
+            }
+        )
+    for item in items:
+        if item.get("confirmation_required"):
+            gates.append(
+                {
+                    "kind": "spec_confirmation",
+                    "task_id": item["id"],
+                    "summary": f"Task {item['id']} waits on frozen-spec confirmation",
+                    "request_md_path": item.get("confirmation_request_md_path") or "",
+                    "request_json_path": "",
+                }
+            )
+        if item.get("direction_change_confirmation_required"):
+            gates.append(
+                {
+                    "kind": "direction_change",
+                    "task_id": item["id"],
+                    "summary": f"Task {item['id']} waits on direction-change confirmation",
+                    "request_md_path": item.get("direction_change_request_md_path") or "",
+                    "request_json_path": "",
+                }
+            )
+    return gates
+
+
 def _render_markdown(snapshot: dict) -> str:
     lines = [
         "# Status Snapshot",
@@ -74,6 +111,17 @@ def _render_markdown(snapshot: dict) -> str:
     ]
     for key, value in sorted(snapshot["counts"].items()):
         lines.append(f"- `{key}`: {value}")
+
+    lines.append("")
+    lines.append("## Operator Gates")
+    if snapshot["operator_gates"]:
+        for gate in snapshot["operator_gates"]:
+            line = f"- `{gate['kind']}` {gate['summary']}"
+            if gate.get("request_md_path"):
+                line += f" (packet: `{gate['request_md_path']}`)"
+            lines.append(line)
+    else:
+        lines.append("- None")
 
     def add_section(title: str, items: list[dict]) -> None:
         lines.append("")
@@ -141,6 +189,9 @@ def main() -> None:
         "total_tasks": len(items),
         "completed_tasks": sum(1 for item in items if item["status"] in DONE_STATUSES),
         "counts": dict(counts),
+        "manifest_review_required": bool(state.get("manifest_review_required")),
+        "manifest_review_completed_at": str(state.get("manifest_review_completed_at") or ""),
+        "operator_gates": _operator_gates(state, items),
         "active_tasks": [item for item in items if item["status"] in ACTIVE_STATUSES],
         "attention_tasks": [item for item in items if item["status"] in ATTENTION_STATUSES],
         "ready_tasks": [item for item in items if item["status"] in READY_STATUSES],

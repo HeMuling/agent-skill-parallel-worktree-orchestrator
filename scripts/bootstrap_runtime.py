@@ -18,7 +18,12 @@ from spec_contract import (
     decision_log_path,
 )
 from role_contract import resolve_roles_root
-from validate_manifest import apply_manifest_defaults, validate_manifest
+from validate_manifest import (
+    apply_manifest_defaults,
+    build_manifest_review_items,
+    build_manifest_review_notes,
+    validate_manifest,
+)
 
 
 SCRIPT_FILES = [
@@ -31,10 +36,12 @@ SCRIPT_FILES = [
     "role_contract.py",
     "render_supervisor_prompt.py",
     "render_status_snapshot.py",
+    "render_manifest_review.py",
     "render_confirmation_request.py",
     "render_direction_change_request.py",
     "render_task_prompt.py",
     "manage_task_spec.py",
+    "confirm_manifest_review.py",
     "confirm_task_spec.py",
     "confirm_direction_change.py",
     "tmux_codex_session.py",
@@ -232,7 +239,7 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
     }
 
 
-def _initial_state(manifest: dict, runtime_root: Path) -> dict:
+def _initial_state(manifest: dict, runtime_root: Path, manifest_review: dict) -> dict:
     return {
         "project": manifest["project"],
         "runtime_root": str(runtime_root),
@@ -240,6 +247,15 @@ def _initial_state(manifest: dict, runtime_root: Path) -> dict:
         "supervisor_session": "orch-supervisor",
         "repo_root_dirty": False,
         "supervisor_notes": "",
+        "manifest_review_required": bool(manifest_review.get("required", True)),
+        "manifest_review_items": manifest_review.get("items") or [],
+        "manifest_review_notes": manifest_review.get("notes") or [],
+        "manifest_review_completed_at": "",
+        "manifest_review_confirmation_source": "",
+        "manifest_review_confirmation_note": "",
+        "last_manifest_review_request_json_path": "",
+        "last_manifest_review_request_md_path": "",
+        "last_manifest_review_request_fingerprint": "",
         "tasks": {
             task["id"]: _initial_task_state(task, runtime_root) for task in manifest.get("tasks", [])
         },
@@ -368,7 +384,8 @@ def main() -> None:
     args = parser.parse_args()
 
     validate_manifest(args.manifest)
-    manifest = apply_manifest_defaults(_load_json(args.manifest))
+    original_manifest = _load_json(args.manifest)
+    manifest = apply_manifest_defaults(original_manifest)
     runtime_root = Path(manifest["workdir"])
     runtime_root.mkdir(parents=True, exist_ok=True)
 
@@ -443,7 +460,12 @@ def main() -> None:
     state_path = runtime_root / "runtime-state.json"
     state_initialized = False
     if not state_path.exists():
-        state = _initial_state(manifest, runtime_root)
+        manifest_review = {
+            "required": True,
+            "items": build_manifest_review_items(original_manifest, manifest),
+            "notes": build_manifest_review_notes(manifest),
+        }
+        state = _initial_state(manifest, runtime_root, manifest_review)
         _write_text(state_path, json.dumps(state, ensure_ascii=False, indent=2) + "\n", overwrite=False)
         state_initialized = True
 

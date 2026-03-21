@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Union
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,7 @@ def write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def run_script(script_name: str, *args: object) -> dict:
+def run_script(script_name: str, *args: object, parse_json: bool = True) -> Union[dict, str]:
     command = [sys.executable, str(SCRIPTS_DIR / script_name), *[str(arg) for arg in args]]
     result = subprocess.run(
         command,
@@ -26,6 +27,8 @@ def run_script(script_name: str, *args: object) -> dict:
     )
     if result.returncode != 0:
         raise AssertionError(f"{script_name} failed with exit code {result.returncode}: {result.stderr}")
+    if not parse_json:
+        return result.stdout
     return json.loads(result.stdout)
 
 
@@ -186,6 +189,67 @@ class ClassifyMergeConflictsScriptTests(unittest.TestCase):
 
 
 class ConfirmationScriptTests(unittest.TestCase):
+    def test_render_manifest_review_and_confirm_manifest_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+
+            write_json(
+                manifest,
+                {
+                    "project": "demo",
+                    "workdir": str(tmp),
+                    "tasks": [{"id": "task-1", "risk_level": "high", "tripwire_sensitive": True}],
+                },
+            )
+            write_json(
+                state,
+                {
+                    "manifest_review_required": True,
+                    "manifest_review_items": [
+                        {
+                            "field_path": "model",
+                            "summary": "Default agent model for the orchestration run",
+                            "current_value": "gpt-5.4",
+                            "review_reason": "defaulted",
+                        }
+                    ],
+                    "manifest_review_notes": ["Tripwire-sensitive tasks are present: task-1"],
+                },
+            )
+
+            rendered = run_script(
+                "render_manifest_review.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+            )
+            request_json = Path(rendered["json_path"])
+            request_md = Path(rendered["md_path"])
+            packet = json.loads(request_json.read_text(encoding="utf-8"))
+
+            confirmed = run_script(
+                "confirm_manifest_review.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--note",
+                "reviewed defaults",
+                "--source",
+                "operator-session",
+            )
+            updated_state = json.loads(state.read_text(encoding="utf-8"))
+            self.assertTrue(request_json.exists())
+            self.assertTrue(request_md.exists())
+            self.assertEqual(packet["artifact_kind"], "manifest_review_request")
+            self.assertEqual(packet["items"][0]["field_path"], "model")
+            self.assertFalse(updated_state["manifest_review_required"])
+            self.assertEqual(updated_state["manifest_review_confirmation_note"], "reviewed defaults")
+            self.assertEqual(confirmed["confirmation_source"], "operator-session")
+
     def test_confirm_task_spec_marks_freeze_artifact_and_unblocks_task(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -297,6 +361,67 @@ class ConfirmationScriptTests(unittest.TestCase):
         self.assertEqual(task_state["direction_change_confirmation_source"], "operator-session")
         self.assertEqual(task_state["status"], "pending")
         self.assertEqual(task_state["candidate_actions"], [])
+
+
+class StatusSnapshotScriptTests(unittest.TestCase):
+    def test_status_snapshot_lists_operator_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+            json_out = tmp / "status_snapshot.json"
+            md_out = tmp / "status_snapshot.md"
+
+            write_json(
+                manifest,
+                {
+                    "project": "demo",
+                    "tasks": [{"id": "task-1", "title": "Task 1", "ralph_tasks": []}],
+                },
+            )
+            write_json(
+                state,
+                {
+                    "manifest_review_required": True,
+                    "last_manifest_review_request_md_path": str(tmp / "prompts" / "operator" / "manifest_review.md"),
+                    "tasks": {
+                        "task-1": {
+                            "status": "blocked",
+                            "spec_status": "frozen",
+                            "spec_version": "v0001",
+                            "confirmation_required": True,
+                            "last_confirmation_request_md_path": str(
+                                tmp / "prompts" / "task-1" / "confirmation_request.md"
+                            ),
+                            "direction_change_confirmation_required": True,
+                            "last_direction_change_request_md_path": str(
+                                tmp / "prompts" / "task-1" / "direction_change_request.md"
+                            ),
+                        }
+                    },
+                },
+            )
+
+            run_script(
+                "render_status_snapshot.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--json-out",
+                json_out,
+                "--md-out",
+                md_out,
+                parse_json=False,
+            )
+            snapshot = json.loads(json_out.read_text(encoding="utf-8"))
+            markdown = md_out.read_text(encoding="utf-8")
+
+        gate_kinds = [gate["kind"] for gate in snapshot["operator_gates"]]
+        self.assertIn("manifest_review", gate_kinds)
+        self.assertIn("spec_confirmation", gate_kinds)
+        self.assertIn("direction_change", gate_kinds)
+        self.assertIn("Operator Gates", markdown)
 
 
 if __name__ == "__main__":

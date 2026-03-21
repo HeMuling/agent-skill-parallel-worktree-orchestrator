@@ -1,6 +1,6 @@
 # 子设计 06：Top-Top Session 的最小人机交互规则层
 
-> 状态：暂定设计记录，待实现。
+> 状态：部分实现；`manifest_review` 已有 repo-local runtime gate，但当前仍不包含额外通知基础设施。
 
 ## 目标
 
@@ -59,9 +59,10 @@
 - 额外 UI
 - 外部 bridge 进程
 
-最小实现采用：
+当前实现采用：
 
 - top-top session 主动检查
+- `manifest_review` 的 repo-local request packet + confirm script
 - 现有 packet / snapshot 作为输入
 - 现有 confirm 脚本作为执行出口
 
@@ -135,9 +136,11 @@ top-top session 的职责是：
 
 ### `manifest_review` 的触发条件
 
-最小规则建议：
+当前 runtime contract：
 
 - 只要 manifest 中存在行为敏感参数，且这些参数来自默认值、模糊描述或高风险判断，就触发一次 review
+- bootstrap 初始化后，runtime state 会要求一次 `manifest_review`
+- 当前 request packet 会稳定列出关键控制参数，以及高风险 / tripwire task 的 operator note
 
 这里的关键不是 schema 是否有效，而是：
 
@@ -198,7 +201,10 @@ top-top session 的职责是：
 - `confirm_task_spec.py`
 - `confirm_direction_change.py`
 
-这些脚本已经足够支撑最小规则层。
+这些脚本已经足够支撑最小规则层；其中 `manifest_review` 现在也已有 repo-local runtime artifact：
+
+- `render_manifest_review.py`
+- `confirm_manifest_review.py`
 
 ## 交互规则
 
