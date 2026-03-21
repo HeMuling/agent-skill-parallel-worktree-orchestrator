@@ -4,8 +4,23 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 
 ## Standard Flow
 
-1. Create a runtime manifest from [`assets/manifest.template.json`](../assets/manifest.template.json) at `<repo>/.orchestrator/manifest.json`.
-2. Bootstrap the repo-local runtime:
+1. Create a seed manifest from [`assets/manifest.template.json`](../assets/manifest.template.json) at `<repo>/.orchestrator/manifest.json`.
+   - if the manifest comes from an existing Markdown plan, derive parent tasks, `ralph_tasks`, `dependsOn`, and source refs with [`plan-to-manifest.md`](plan-to-manifest.md);
+   - fill `base_branch`, task `semantic_name`, task structure, policies, context, and task-spec seed fields before bootstrap;
+   - if `base_branch` is missing, ask the user; there is no default;
+   - if `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, or `supervisor.allow_manual_review` are missing, ask the user only for the missing values;
+   - if the user does not answer, write these defaults into the seed manifest:
+     - `model = gpt-5.4`
+     - `reasoning_effort = xhigh`
+     - `supervisor.max_parallel_tasks = 6`
+     - `supervisor.allow_manual_review = false`
+2. Validate the seed manifest before bootstrap:
+
+   ```bash
+   python scripts/validate_manifest.py /path/to/repo/.orchestrator/manifest.json
+   ```
+
+3. Bootstrap the repo-local runtime from the validated seed manifest:
 
    ```bash
    python scripts/bootstrap_runtime.py --manifest /path/to/repo/.orchestrator/manifest.json
@@ -16,26 +31,23 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
    - `/path/to/repo/.orchestrator/specs/<task-id>/v0001.json`
    - `/path/to/repo/.orchestrator/specs/<task-id>/v0001.freeze.json`
 
-3. Edit `/path/to/repo/.orchestrator/manifest.json` in place:
-   - if the manifest comes from an existing Markdown plan, derive parent tasks, `ralph_tasks`, `dependsOn`, and source refs with [`plan-to-manifest.md`](plan-to-manifest.md);
-   - fill `base_branch`, task `semantic_name`, task structure, policies, context, and task-spec seed fields;
-   - if `base_branch` is missing, ask the user; there is no default;
-   - if `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, or `supervisor.allow_manual_review` are missing, ask the user only for the missing values;
-   - if the user does not answer, write these defaults into the manifest:
-     - `model = gpt-5.4`
-     - `reasoning_effort = xhigh`
-     - `supervisor.max_parallel_tasks = 6`
-     - `supervisor.allow_manual_review = false`
-4. Validate the local manifest:
+4. Render and resolve the local `manifest_review` before the first real worker launch:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/render_manifest_review.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json
+   ```
+
+   After review, if `.orchestrator/manifest.json` changed, validate it again with:
 
    ```bash
    python /path/to/repo/.orchestrator/scripts/validate_manifest.py \
      /path/to/repo/.orchestrator/manifest.json
    ```
 
-   After validation succeeds, complete one `manifest_review` before the first
-   real worker launch. Read [`operator-human-gates.md`](operator-human-gates.md)
-   for the top-top session protocol.
+   Read [`operator-human-gates.md`](operator-human-gates.md) for the top-top
+   session protocol.
 
 5. Render the current prompt for the active task:
 

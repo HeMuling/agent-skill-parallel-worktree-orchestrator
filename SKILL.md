@@ -76,13 +76,29 @@ Refs:
 - [`references/plan-to-manifest.md`](references/plan-to-manifest.md)
 - [`references/template-usage.md`](references/template-usage.md)
 
-### Phase 2: Bootstrap the Repo-Local Runtime
+### Phase 2: Validate the Seed Manifest
+
+Goal:
+- make the seed manifest valid before bootstrap.
+
+Do:
+- run [`scripts/validate_manifest.py`](scripts/validate_manifest.py) on the seed manifest before bootstrap;
+- resolve missing required values such as `base_branch` before trying to bootstrap;
+- if behavior-sensitive defaults are acceptable, write them into the seed manifest explicitly so bootstrap consumes a validated input.
+
+Output:
+- a validated seed manifest ready for bootstrap.
+
+Refs:
+- [`references/template-usage.md`](references/template-usage.md)
+
+### Phase 3: Bootstrap the Repo-Local Runtime
 
 Goal:
 - materialize `.orchestrator/` and switch to repo-local runtime assets.
 
 Do:
-- run [`scripts/bootstrap_runtime.py`](scripts/bootstrap_runtime.py) with the seed manifest;
+- run [`scripts/bootstrap_runtime.py`](scripts/bootstrap_runtime.py) with the validated seed manifest;
 - let bootstrap create `.orchestrator/manifest.json`, `.orchestrator/runtime-state.json`, `.orchestrator/supervisor_loop.py`, repo-local scripts, templates, specs, reports, prompts, and the name registry;
 - from this point on, use `.orchestrator/scripts/*` and `.orchestrator/supervisor_loop.py`, not the original skill-path scripts, for the long-lived run.
 
@@ -92,28 +108,26 @@ Output:
 Refs:
 - [`references/template-usage.md`](references/template-usage.md)
 
-### Phase 3: Validate and Review the Local Manifest
+### Phase 4: Review the Local Manifest Before Runtime
 
 Goal:
-- make the local manifest authoritative before the first real worker launch.
+- use the repo-local runtime to review the current manifest before the first real worker launch.
 
 Do:
-- edit `.orchestrator/manifest.json` in place;
-- run `.orchestrator/scripts/validate_manifest.py`;
-- resolve `manifest_review` before the first real worker launch;
-- if `manifest_review` changes the manifest, run `.orchestrator/scripts/validate_manifest.py` again before continuing;
-- use `.orchestrator/scripts/render_manifest_review.py` and `.orchestrator/scripts/confirm_manifest_review.py` when the runtime indicates review is required.
+- use `.orchestrator/scripts/render_manifest_review.py` and `.orchestrator/scripts/confirm_manifest_review.py` when the runtime indicates review is required;
+- treat `manifest_review` as the user-facing review-and-override step for the current manifest settings and task setup;
+- if `manifest_review` changes `.orchestrator/manifest.json`, run `.orchestrator/scripts/validate_manifest.py` again before continuing;
+- only after the review step is resolved should normal runtime flow begin.
 
 Stop Conditions:
-- if `base_branch` is missing, ask the user and write it into the manifest;
-- if behavior-sensitive fields are ambiguous, do not proceed just because the manifest validates;
-- if `manifest_review_required=true`, do not start the normal runtime flow.
+- if `manifest_review_required=true`, do not start the normal runtime flow until the review step has been emitted and resolved according to runtime state;
+- if review changes make the local manifest invalid, stop and fix the manifest before starting runtime.
 
 Refs:
 - [`references/operator-human-gates.md`](references/operator-human-gates.md)
 - [`references/template-usage.md`](references/template-usage.md)
 
-### Phase 4: Start the Supervisor Runtime
+### Phase 5: Start the Supervisor Runtime
 
 Goal:
 - launch the long-lived control plane and use the tmux + Codex contract consistently for runtime lanes.
@@ -131,7 +145,7 @@ Refs:
 - [`references/agent-invocation.md`](references/agent-invocation.md)
 - [`references/supervisor-first.md`](references/supervisor-first.md)
 
-### Phase 5: Follow the Heartbeat Order
+### Phase 6: Follow the Heartbeat Order
 
 Every supervisor heartbeat should do work in this order:
 
@@ -154,7 +168,7 @@ Refs:
 - [`references/supervisor-first.md`](references/supervisor-first.md)
 - [`references/template-usage.md`](references/template-usage.md)
 
-### Phase 6: Dispatch the Correct Lane From State
+### Phase 7: Dispatch the Correct Lane From State
 
 Use this mapping before dispatching any prompt:
 
@@ -201,7 +215,7 @@ Use this mapping before dispatching any prompt:
   - run merge preflight before any merge attempt;
   - ref: [`references/merge-repair-policy.md`](references/merge-repair-policy.md)
 
-### Phase 7: Consume Reports and Route the Next Action
+### Phase 8: Consume Reports and Route the Next Action
 
 Use these rules when a new report appears:
 
@@ -244,7 +258,7 @@ Refs:
 - [`references/merge-repair-policy.md`](references/merge-repair-policy.md)
 - [`references/supervisor-first.md`](references/supervisor-first.md)
 
-### Phase 8: Handle Human Gates Before Continuing
+### Phase 9: Handle Human Gates Before Continuing
 
 Human gates always short-circuit normal task flow.
 
@@ -275,7 +289,7 @@ Human gates always short-circuit normal task flow.
 
 When the user has not given a clear answer, keep the task blocked.
 
-### Phase 9: Merge and Cleanup
+### Phase 10: Merge and Cleanup
 
 Goal:
 - integrate only on a clean repo root and preserve supervisor ownership of shared surfaces.
