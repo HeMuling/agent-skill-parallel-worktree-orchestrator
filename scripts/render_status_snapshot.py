@@ -41,6 +41,10 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "spec_version": task_state.get("spec_version", "unknown"),
                 "spec_user_confirmed": bool(task_state.get("spec_user_confirmed", False)),
                 "draft_spec_path": task_state.get("draft_spec_path", ""),
+                "current_task_spec_path": task_state.get("current_task_spec_path", ""),
+                "criteria_packet_path": task_state.get("last_criteria_packet_path", ""),
+                "validation_report_path": task_state.get("last_validation_report_path", ""),
+                "decision_log_path": task_state.get("decision_log_path", ""),
                 "confirmation_request_md_path": task_state.get("last_confirmation_request_md_path", ""),
                 "direction_change_request_md_path": task_state.get("last_direction_change_request_md_path", ""),
                 "direction_change_confirmation_required": bool(
@@ -93,6 +97,8 @@ def _render_markdown(snapshot: dict) -> str:
                     line += f" (packet: `{item['direction_change_request_md_path']}`)"
             elif item.get("spec_status") in {"draft", "alignment_pending"} and item.get("draft_spec_path"):
                 line += " (draft spec prepared)"
+            if item.get("criteria_packet_path"):
+                line += f" (criteria packet: `{item['criteria_packet_path']}`)"
             planning_stage = str(item.get("planning_stage") or "").strip()
             if planning_stage:
                 line += f" (planning stage: `{planning_stage}`)"

@@ -10,8 +10,12 @@ from pathlib import Path
 from spec_contract import (
     DEFAULT_SPEC_STATUS,
     DEFAULT_SPEC_VERSION,
+    build_criteria_packet,
     build_freeze_artifact,
     build_task_spec,
+    criteria_packet_path,
+    current_task_spec_path,
+    decision_log_path,
 )
 from role_contract import resolve_roles_root
 from validate_manifest import apply_manifest_defaults, validate_manifest
@@ -166,12 +170,16 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "spec_status": DEFAULT_SPEC_STATUS,
         "spec_version": DEFAULT_SPEC_VERSION,
         "frozen_spec_path": str(spec_path),
+        "current_task_spec_path": str(spec_dir / "task_spec.json"),
         "draft_spec_path": "",
         "planning_stage": "",
         "last_freeze_artifact_path": str(spec_dir / f"{DEFAULT_SPEC_VERSION}.freeze.json"),
         "last_plan_review_artifact_path": "",
         "last_criteria_alignment_artifact_path": "",
         "last_taskization_artifact_path": "",
+        "last_criteria_packet_path": str(report_dir / "criteria_packet.json"),
+        "last_validation_report_path": str(report_dir / "validation_report.json"),
+        "decision_log_path": str(report_dir / "decision_log.md"),
         "spec_user_confirmed": False,
         "confirmation_required": True,
         "confirmation_reason": "initial_frozen_spec",
@@ -284,6 +292,7 @@ def _materialize_initial_specs(manifest: dict, runtime_root: Path) -> list[str]:
         spec_dir = specs_root / task["id"]
         spec_dir.mkdir(parents=True, exist_ok=True)
         spec_path = spec_dir / f"{DEFAULT_SPEC_VERSION}.json"
+        current_spec_path = current_task_spec_path(runtime_root, task["id"])
         freeze_path = spec_dir / f"{DEFAULT_SPEC_VERSION}.freeze.json"
         if not spec_path.exists():
             spec = build_task_spec(task, spec_version=DEFAULT_SPEC_VERSION, spec_status=DEFAULT_SPEC_STATUS)
@@ -295,6 +304,13 @@ def _materialize_initial_specs(manifest: dict, runtime_root: Path) -> list[str]:
             written.append(str(spec_path))
         else:
             spec = _load_json(spec_path)
+        if not current_spec_path.exists():
+            _write_text(
+                current_spec_path,
+                json.dumps(spec, ensure_ascii=False, indent=2) + "\n",
+                overwrite=False,
+            )
+            written.append(str(current_spec_path))
         if not freeze_path.exists():
             freeze_artifact = build_freeze_artifact(task, spec, spec_path)
             _write_text(
@@ -303,6 +319,36 @@ def _materialize_initial_specs(manifest: dict, runtime_root: Path) -> list[str]:
                 overwrite=False,
             )
             written.append(str(freeze_path))
+        criteria_packet = build_criteria_packet(
+            task,
+            spec,
+            task_spec_path=str(current_spec_path),
+            frozen_spec_path=str(spec_path),
+            decision_log_path=str(decision_log_path(runtime_root, task["id"])),
+        )
+        criteria_packet_file = criteria_packet_path(runtime_root, task["id"])
+        if not criteria_packet_file.exists():
+            _write_text(
+                criteria_packet_file,
+                json.dumps(criteria_packet, ensure_ascii=False, indent=2) + "\n",
+                overwrite=False,
+            )
+            written.append(str(criteria_packet_file))
+        log_path = decision_log_path(runtime_root, task["id"])
+        if not log_path.exists():
+            _write_text(
+                log_path,
+                "\n".join(
+                    [
+                        f"# Decision Log: {task['id']}",
+                        "",
+                        "- bootstrap: initialized task-spec and criteria packet artifacts",
+                        "",
+                    ]
+                ),
+                overwrite=False,
+            )
+            written.append(str(log_path))
     return written
 
 

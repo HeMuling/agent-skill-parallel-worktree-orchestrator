@@ -13,6 +13,7 @@ from spec_contract import (
     build_plan_review_artifact,
     build_taskization_artifact,
     criteria_alignment_artifact_path,
+    current_task_spec_path,
     draft_spec_path,
     load_working_task_spec,
     merge_task_spec,
@@ -92,10 +93,12 @@ def _freeze(args: argparse.Namespace) -> dict:
     spec_dir.mkdir(parents=True, exist_ok=True)
     spec_path = spec_dir / f"{new_version}.json"
     freeze_path = spec_dir / f"{new_version}.freeze.json"
+    current_spec_path = current_task_spec_path(runtime_root, args.task_id)
     if spec_path.exists() or freeze_path.exists():
         raise SystemExit(f"Refusing to overwrite existing spec artifacts for {new_version}")
 
     _write_json(spec_path, spec)
+    _write_json(current_spec_path, spec)
     freeze_artifact = build_freeze_artifact(
         task,
         spec,
@@ -111,6 +114,7 @@ def _freeze(args: argparse.Namespace) -> dict:
         "spec_status": "frozen",
         "spec_version": new_version,
         "spec_path": str(spec_path),
+        "task_spec_path": str(current_spec_path),
         "freeze_artifact_path": str(freeze_path),
         "user_confirmed": freeze_artifact["user_confirmed"],
         "confirmed_at": freeze_artifact["confirmed_at"],
@@ -130,7 +134,9 @@ def _reopen(args: argparse.Namespace, *, target_status: str, stage: str) -> dict
     )
 
     draft_path = draft_spec_path(runtime_root, args.task_id)
+    current_spec_path = current_task_spec_path(runtime_root, args.task_id)
     _write_json(draft_path, draft_spec)
+    _write_json(current_spec_path, draft_spec)
 
     if stage == "criteria_alignment":
         artifact_path = criteria_alignment_artifact_path(runtime_root, args.task_id)
@@ -174,6 +180,7 @@ def _reopen(args: argparse.Namespace, *, target_status: str, stage: str) -> dict
         "spec_status": target_status,
         "spec_version": base_spec_version,
         "draft_spec_path": str(draft_path),
+        "task_spec_path": str(current_spec_path),
         "artifact_path": str(artifact_path),
         "artifact_kind": artifact["artifact_kind"],
         "summary": artifact["summary"],

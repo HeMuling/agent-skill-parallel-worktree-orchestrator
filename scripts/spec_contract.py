@@ -13,6 +13,10 @@ from pathlib import Path
 DEFAULT_SPEC_VERSION = "v0001"
 DEFAULT_SPEC_STATUS = "frozen"
 DRAFT_SPEC_FILENAME = "draft.json"
+CURRENT_TASK_SPEC_FILENAME = "task_spec.json"
+CRITERIA_PACKET_FILENAME = "criteria_packet.json"
+VALIDATION_REPORT_FILENAME = "validation_report.json"
+DECISION_LOG_FILENAME = "decision_log.md"
 SPEC_STATUSES = {"draft", "alignment_pending", "frozen", "invalidated"}
 ALLOWED_RISK_LEVELS = {"low", "medium", "high"}
 ALLOWED_ASSESSMENT_CONFIDENCE = {"low", "medium", "high"}
@@ -251,6 +255,10 @@ def draft_spec_path(runtime_root: Path, task_id: str) -> Path:
     return runtime_root / "specs" / task_id / DRAFT_SPEC_FILENAME
 
 
+def current_task_spec_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "specs" / task_id / CURRENT_TASK_SPEC_FILENAME
+
+
 def freeze_artifact_path(runtime_root: Path, task_id: str, spec_version: str) -> Path:
     return runtime_root / "specs" / task_id / f"{_normalize_spec_version(spec_version)}.freeze.json"
 
@@ -265,6 +273,126 @@ def criteria_alignment_artifact_path(runtime_root: Path, task_id: str) -> Path:
 
 def taskization_artifact_path(runtime_root: Path, task_id: str) -> Path:
     return runtime_root / "reports" / task_id / "taskization.json"
+
+
+def criteria_packet_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / CRITERIA_PACKET_FILENAME
+
+
+def validation_report_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / VALIDATION_REPORT_FILENAME
+
+
+def decision_log_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / DECISION_LOG_FILENAME
+
+
+def build_criteria_packet(
+    task: dict,
+    task_spec: dict,
+    *,
+    task_spec_path: str,
+    frozen_spec_path: str = "",
+    draft_spec_path: str = "",
+    plan_review_artifact: dict | None = None,
+    criteria_alignment_artifact: dict | None = None,
+    taskization_artifact: dict | None = None,
+    validation_artifact: dict | None = None,
+    decision_log_path: str = "",
+) -> dict:
+    plan_review_artifact = plan_review_artifact or {}
+    criteria_alignment_artifact = criteria_alignment_artifact or {}
+    taskization_artifact = taskization_artifact or {}
+    validation_artifact = validation_artifact or {}
+
+    open_questions = _dedupe_strings(
+        [
+            *(plan_review_artifact.get("open_questions") or []),
+            *(criteria_alignment_artifact.get("open_questions") or []),
+            *(taskization_artifact.get("open_questions") or []),
+        ]
+    )
+    source_artifact_paths = _dedupe_strings(
+        [
+            plan_review_artifact.get("_path") or plan_review_artifact.get("artifact_path") or "",
+            criteria_alignment_artifact.get("_path") or criteria_alignment_artifact.get("artifact_path") or "",
+            taskization_artifact.get("_path") or taskization_artifact.get("artifact_path") or "",
+            validation_artifact.get("report_path") or validation_artifact.get("_path") or "",
+        ]
+    )
+    return {
+        "artifact_kind": "criteria_packet",
+        "task_id": str(task["id"]),
+        "title": str(task.get("title") or task_spec.get("title") or ""),
+        "spec_version": str(task_spec.get("spec_version") or DEFAULT_SPEC_VERSION),
+        "spec_status": str(task_spec.get("spec_status") or DEFAULT_SPEC_STATUS),
+        "professional_role": str(task_spec.get("professional_role") or "Software Engineer"),
+        "task_spec_path": str(task_spec_path).strip(),
+        "frozen_spec_path": str(frozen_spec_path).strip(),
+        "draft_spec_path": str(draft_spec_path).strip(),
+        "decision_log_path": str(decision_log_path).strip(),
+        "risk": {
+            "risk_level": str((task_spec.get("risk") or {}).get("risk_level") or "medium"),
+            "tripwire_sensitive": bool((task_spec.get("risk") or {}).get("tripwire_sensitive")),
+            "assessment_confidence": str((task_spec.get("risk") or {}).get("assessment_confidence") or "medium"),
+            "risk_drivers": _string_list((task_spec.get("risk") or {}).get("risk_drivers")),
+            "required_controls": _string_list((task_spec.get("risk") or {}).get("required_controls")),
+        },
+        "acceptance_criteria": _string_list(task_spec.get("acceptance_criteria")),
+        "rejection_criteria": _string_list(task_spec.get("rejection_criteria")),
+        "review_checklist": normalize_review_checklist(task_spec.get("review_checklist") or []),
+        "evidence_required": _string_list(task_spec.get("evidence_required")),
+        "non_goals": _string_list(task_spec.get("non_goals")),
+        "assumptions": _string_list(task_spec.get("assumptions")),
+        "remediation_policy": dict(task_spec.get("remediation_policy") or {}),
+        "ralph_task_ids": [
+            str(item.get("id")).strip()
+            for item in task_spec.get("ralph_tasks", [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ],
+        "plan_review_summary": str(plan_review_artifact.get("summary") or "").strip(),
+        "plan_review_findings": _string_list(plan_review_artifact.get("findings")),
+        "criteria_alignment_summary": str(criteria_alignment_artifact.get("summary") or "").strip(),
+        "criteria_alignment_decisions": _string_list(criteria_alignment_artifact.get("decisions")),
+        "taskization_summary": str(taskization_artifact.get("summary") or "").strip(),
+        "taskization_decisions": _string_list(taskization_artifact.get("taskization_decisions")),
+        "open_questions": open_questions,
+        "validation": {
+            "report_path": str(validation_artifact.get("report_path") or "").strip(),
+            "outcome": str(validation_artifact.get("outcome") or "").strip(),
+            "summary": str(validation_artifact.get("summary") or "").strip(),
+            "recommended_route": str(validation_artifact.get("recommended_route") or "").strip(),
+        },
+        "source_artifact_paths": source_artifact_paths,
+        "generated_at": _utc_now(),
+    }
+
+
+def build_validation_report(
+    *,
+    task_id: str,
+    ralph_task_id: str,
+    spec_version: str,
+    report_path: str,
+    validator_report: dict,
+) -> dict:
+    return {
+        "artifact_kind": "validation_report",
+        "task_id": str(task_id).strip(),
+        "ralph_task_id": str(ralph_task_id).strip(),
+        "spec_version": _normalize_spec_version(spec_version),
+        "outcome": str(validator_report.get("outcome") or "").strip(),
+        "summary": str(validator_report.get("summary") or "").strip(),
+        "recommended_route": str(
+            validator_report.get("recommended_route") or validator_report.get("recommended_action") or ""
+        ).strip(),
+        "failure_scope": str(validator_report.get("failure_scope") or "").strip(),
+        "review_dimensions": _string_list(validator_report.get("review_dimensions")),
+        "independent_validation_done": bool(validator_report.get("independent_validation_done")),
+        "triggered_rejections": _string_list(validator_report.get("triggered_rejections")),
+        "report_path": str(report_path).strip(),
+        "generated_at": _utc_now(),
+    }
 
 
 def build_plan_review_artifact(

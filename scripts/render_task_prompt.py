@@ -10,11 +10,15 @@ from pathlib import Path
 
 from role_contract import role_bundle
 from spec_contract import (
+    criteria_packet_path,
+    current_task_spec_path,
+    decision_log_path,
     find_ralph_spec,
     load_effective_task_spec,
     load_working_task_spec,
     normalize_review_checklist,
     risk_process_profile,
+    validation_report_path,
 )
 
 
@@ -285,6 +289,19 @@ def _role_values(manifest: dict, task: dict, task_spec: dict, runtime_root: Path
     }
 
 
+def _artifact_values(task_state: dict, runtime_root: Path, task_id: str) -> dict[str, str]:
+    return {
+        "task_spec_path": str(task_state.get("current_task_spec_path") or current_task_spec_path(runtime_root, task_id)),
+        "criteria_packet_path": str(
+            task_state.get("last_criteria_packet_path") or criteria_packet_path(runtime_root, task_id)
+        ),
+        "validation_report_path": str(
+            task_state.get("last_validation_report_path") or validation_report_path(runtime_root, task_id)
+        ),
+        "decision_log_path": str(task_state.get("decision_log_path") or decision_log_path(runtime_root, task_id)),
+    }
+
+
 def _infer_mode(task_state: dict) -> str:
     status = str(task_state.get("status") or "").strip()
     if status == "repair_in_progress":
@@ -387,6 +404,7 @@ def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
         ),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "worker"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values, current_ralph_id
 
 
@@ -450,6 +468,7 @@ def _validator_values(manifest: dict, task: dict, task_state: dict, runtime_root
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "validator"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values, current_ralph_id
 
 
@@ -479,6 +498,7 @@ def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "repair"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
 
@@ -508,6 +528,7 @@ def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtim
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "semantic_replay"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
 
@@ -591,6 +612,7 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "resolution"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
 
@@ -644,6 +666,7 @@ def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "plan_review"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
 
@@ -697,6 +720,7 @@ def _criteria_alignment_values(manifest: dict, task: dict, task_state: dict, run
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "criteria_alignment"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
 
@@ -773,6 +797,7 @@ def _taskization_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     values.update(_role_values(manifest, task, task_spec, runtime_root, "taskization"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
 

@@ -12,7 +12,18 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spec_contract import load_effective_task_spec, load_working_task_spec, risk_process_profile
+from spec_contract import (
+    DEFAULT_SPEC_VERSION,
+    build_criteria_packet,
+    build_validation_report,
+    criteria_packet_path as spec_criteria_packet_path,
+    current_task_spec_path as spec_current_task_spec_path,
+    decision_log_path as spec_decision_log_path,
+    load_effective_task_spec,
+    load_working_task_spec,
+    risk_process_profile,
+    validation_report_path as spec_validation_report_path,
+)
 
 
 MANIFEST_PATH = Path("{{manifest_path}}")
@@ -284,6 +295,10 @@ def _draft_spec_path(task_id: str) -> Path:
     return RUNTIME_ROOT / "specs" / task_id / "draft.json"
 
 
+def _current_task_spec_path(task_id: str) -> Path:
+    return spec_current_task_spec_path(RUNTIME_ROOT, task_id)
+
+
 def _plan_review_artifact_path(task_id: str) -> Path:
     return _report_path(task_id, "plan_review.json")
 
@@ -294,6 +309,18 @@ def _criteria_alignment_artifact_path(task_id: str) -> Path:
 
 def _taskization_artifact_path(task_id: str) -> Path:
     return _report_path(task_id, "taskization.json")
+
+
+def _criteria_packet_path(task_id: str) -> Path:
+    return spec_criteria_packet_path(RUNTIME_ROOT, task_id)
+
+
+def _validation_report_path(task_id: str) -> Path:
+    return spec_validation_report_path(RUNTIME_ROOT, task_id)
+
+
+def _decision_log_path(task_id: str) -> Path:
+    return spec_decision_log_path(RUNTIME_ROOT, task_id)
 
 
 def _path_mtime_ns(path: Path) -> int:
@@ -552,6 +579,109 @@ def _dedupe_strings(values: list[object]) -> list[str]:
     return items
 
 
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _ensure_decision_log(manifest: dict, task_id: str) -> Path:
+    path = _decision_log_path(task_id)
+    if path.exists():
+        return path
+    task = _task_manifest(manifest, task_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(
+            [
+                f"# Decision Log: {task_id}",
+                "",
+                f"Task: {task.get('title') or task_id}",
+                "",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _append_decision_log(
+    manifest: dict,
+    task_id: str,
+    *,
+    stage: str,
+    action: str,
+    summary: str = "",
+    artifact_paths: list[str] | None = None,
+) -> str:
+    path = _ensure_decision_log(manifest, task_id)
+    artifacts = _dedupe_strings(list(artifact_paths or []))
+    line = f"- {_utc_now()} [{stage}] `{action}`"
+    if summary:
+        line += f": {summary}"
+    if artifacts:
+        line += " | artifacts: " + ", ".join(f"`{item}`" for item in artifacts)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    return str(path)
+
+
+def _sync_task_artifacts(manifest: dict, state: dict, task_id: str) -> None:
+    task = _task_manifest(manifest, task_id)
+    task_state = state["tasks"][task_id]
+    task_spec = load_working_task_spec(task, task_state, RUNTIME_ROOT)
+    current_spec_path = _current_task_spec_path(task_id)
+    _write_json(current_spec_path, task_spec)
+
+    def _artifact_payload(explicit: object, fallback: Path) -> dict | None:
+        explicit_text = str(explicit or "").strip()
+        path = Path(explicit_text) if explicit_text else fallback
+        return _read_json_if_exists(path)
+
+    plan_review_artifact = _artifact_payload(task_state.get("last_plan_review_artifact_path"), _plan_review_artifact_path(task_id))
+    criteria_alignment_artifact = _artifact_payload(
+        task_state.get("last_criteria_alignment_artifact_path"),
+        _criteria_alignment_artifact_path(task_id),
+    )
+    taskization_artifact = _artifact_payload(task_state.get("last_taskization_artifact_path"), _taskization_artifact_path(task_id))
+    validation_artifact = _artifact_payload(task_state.get("last_validation_report_path"), _validation_report_path(task_id))
+    decision_log = _ensure_decision_log(manifest, task_id)
+    packet = build_criteria_packet(
+        task,
+        task_spec,
+        task_spec_path=str(current_spec_path),
+        frozen_spec_path=str(task_state.get("frozen_spec_path") or ""),
+        draft_spec_path=str(task_state.get("draft_spec_path") or ""),
+        plan_review_artifact=plan_review_artifact if isinstance(plan_review_artifact, dict) else None,
+        criteria_alignment_artifact=criteria_alignment_artifact if isinstance(criteria_alignment_artifact, dict) else None,
+        taskization_artifact=taskization_artifact if isinstance(taskization_artifact, dict) else None,
+        validation_artifact=validation_artifact if isinstance(validation_artifact, dict) else None,
+        decision_log_path=str(decision_log),
+    )
+    criteria_packet = _criteria_packet_path(task_id)
+    _write_json(criteria_packet, packet)
+    task_state["current_task_spec_path"] = str(current_spec_path)
+    task_state["last_criteria_packet_path"] = str(criteria_packet)
+    task_state["decision_log_path"] = str(decision_log)
+    validation_path = _validation_report_path(task_id)
+    if validation_path.exists():
+        task_state["last_validation_report_path"] = str(validation_path)
+
+
+def _record_validation_artifact(task_state: dict, task_id: str, ralph_task_id: str, report: dict, report_path: Path) -> str:
+    payload = build_validation_report(
+        task_id=task_id,
+        ralph_task_id=ralph_task_id,
+        spec_version=str(task_state.get("spec_version") or DEFAULT_SPEC_VERSION),
+        report_path=str(report_path),
+        validator_report=report,
+    )
+    output_path = _validation_report_path(task_id)
+    _write_json(output_path, payload)
+    task_state["last_validation_report_path"] = str(output_path)
+    return str(output_path)
+
+
 def _sync_spec_confirmation_state(manifest: dict, state: dict, task_id: str) -> None:
     task_state = state["tasks"][task_id]
     spec_version = str(task_state.get("spec_version") or "v0001").strip() or "v0001"
@@ -753,6 +883,14 @@ def _apply_pending_direction_change(manifest: dict, state: dict, task_id: str) -
         task_state["direction_change_confirmation_required"] = True
         return False
 
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="direction_change",
+        action=action,
+        summary=reason or task_state.get("summary") or "",
+        artifact_paths=[report_path] if report_path else [],
+    )
     task_state["pending_direction_change_action"] = ""
     task_state["pending_direction_change_source"] = ""
     task_state["pending_direction_change_summary"] = ""
@@ -1104,6 +1242,21 @@ def _reopen_task_spec(
         task_state["candidate_actions"] = ["taskize_execution"]
     else:
         task_state["candidate_actions"] = ["align_criteria"]
+    task_state["current_task_spec_path"] = str(
+        reopen_result.get("task_spec_path") or task_state.get("current_task_spec_path") or _current_task_spec_path(task_id)
+    )
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="spec",
+        action=mode,
+        summary=task_state["summary"],
+        artifact_paths=[
+            str(reopen_result.get("task_spec_path") or ""),
+            str(reopen_result.get("artifact_path") or ""),
+            task_state["draft_spec_path"],
+        ],
+    )
     return {
         "task_id": task_id,
         "reopened": True,
@@ -1155,6 +1308,14 @@ def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, sourc
         task_state["summary"] = result["summary"]
         task_state["candidate_actions"] = [result["action"]]
         task_state["last_fresh_worktree_report_path"] = result["report_path"]
+        _append_decision_log(
+            manifest,
+            task_id,
+            stage="fresh_worktree",
+            action=result["action"],
+            summary=result["summary"],
+            artifact_paths=[result["report_path"]],
+        )
         return result
 
     if parent_archive.get("archived_worktree"):
@@ -1212,6 +1373,14 @@ def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, sourc
         task_state["summary"] = result["summary"]
         task_state["candidate_actions"] = [result["action"]]
         task_state["last_fresh_worktree_report_path"] = result["report_path"]
+        _append_decision_log(
+            manifest,
+            task_id,
+            stage="fresh_worktree",
+            action=result["action"],
+            summary=result["summary"],
+            artifact_paths=[result["report_path"]],
+        )
         return result
 
     summary = f"Provisioned fresh worktree after {source}: {reason or 'execution provenance reset'}"
@@ -1232,6 +1401,14 @@ def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, sourc
     task_state["status"] = "running"
     task_state["summary"] = summary
     task_state["last_fresh_worktree_report_path"] = result["report_path"]
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="fresh_worktree",
+        action=result["action"],
+        summary=summary,
+        artifact_paths=[result["report_path"]],
+    )
     return result
 
 
@@ -1283,6 +1460,9 @@ def _freeze_task_spec(
     task_state["planning_stage"] = ""
     task_state["spec_version"] = str(freeze_result.get("spec_version") or task_state.get("spec_version") or "")
     task_state["frozen_spec_path"] = str(freeze_result.get("spec_path") or task_state.get("frozen_spec_path") or "")
+    task_state["current_task_spec_path"] = str(
+        freeze_result.get("task_spec_path") or task_state.get("current_task_spec_path") or _current_task_spec_path(task_id)
+    )
     task_state["draft_spec_path"] = ""
     task_state["last_freeze_artifact_path"] = str(
         freeze_result.get("freeze_artifact_path") or task_state.get("last_freeze_artifact_path") or ""
@@ -1302,6 +1482,18 @@ def _freeze_task_spec(
         task_state["candidate_actions"] = ["confirm_frozen_spec"]
     else:
         task_state["summary"] = str(summary or f"Froze new spec {task_state['spec_version']}").strip()
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="spec",
+        action="freeze",
+        summary=task_state["summary"],
+        artifact_paths=[
+            str(freeze_result.get("task_spec_path") or ""),
+            task_state["frozen_spec_path"],
+            task_state["last_freeze_artifact_path"],
+        ],
+    )
     return {
         "task_id": task_id,
         "frozen": True,
@@ -1670,9 +1862,18 @@ def consume_validator_report(manifest: dict, state: dict, task_id: str) -> dict:
     task_state["last_validator_report_mtime_ns"] = mtime_ns
     task_state["last_validator_outcome"] = outcome
     task_state["summary"] = summary
+    validation_alias_path = _record_validation_artifact(task_state, task_id, current_ralph_id, report, path)
 
     if outcome == "passed":
         _mark_ralph_passed(manifest, state, task_id, current_ralph_id)
+        _append_decision_log(
+            manifest,
+            task_id,
+            stage="validation",
+            action="passed",
+            summary=summary,
+            artifact_paths=[str(path), validation_alias_path],
+        )
         return {
             "task_id": task_id,
             "consumed": True,
@@ -1701,6 +1902,14 @@ def consume_validator_report(manifest: dict, state: dict, task_id: str) -> dict:
 
     route = _recommended_route(manifest, task_state, report)
     _apply_validation_route(manifest, state, task_id, report, route)
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="validation",
+        action=outcome or "unknown",
+        summary=summary or route,
+        artifact_paths=[str(path), validation_alias_path],
+    )
     return {
         "task_id": task_id,
         "consumed": True,
@@ -2065,6 +2274,14 @@ def consume_plan_review_report(manifest: dict, state: dict, task_id: str) -> dic
     else:
         task_state["spec_status"] = "draft"
         task_state["candidate_actions"] = ["review_plan_draft"]
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="plan_review",
+        action=action or "stay_draft",
+        summary=task_state["summary"],
+        artifact_paths=[str(path)],
+    )
     return {
         "task_id": task_id,
         "consumed": True,
@@ -2109,6 +2326,14 @@ def consume_criteria_alignment_report(manifest: dict, state: dict, task_id: str)
         task_state["planning_stage"] = "taskization"
         task_state["last_taskization_report_mtime_ns"] = _path_mtime_ns(_taskization_report_path(task_id))
         task_state["candidate_actions"] = ["taskize_execution"]
+        _append_decision_log(
+            manifest,
+            task_id,
+            stage="criteria_alignment",
+            action=action,
+            summary=task_state["summary"],
+            artifact_paths=[str(path)],
+        )
         return {
             "task_id": task_id,
             "consumed": True,
@@ -2127,6 +2352,14 @@ def consume_criteria_alignment_report(manifest: dict, state: dict, task_id: str)
         task_state["spec_status"] = "alignment_pending"
         task_state["planning_stage"] = ""
         task_state["candidate_actions"] = ["align_criteria"]
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="criteria_alignment",
+        action=action or "stay_alignment",
+        summary=task_state["summary"],
+        artifact_paths=[str(path)],
+    )
     return {
         "task_id": task_id,
         "consumed": True,
@@ -2184,6 +2417,14 @@ def consume_taskization_report(manifest: dict, state: dict, task_id: str) -> dic
         queue_resolution(manifest, state, task_id)
     else:
         task_state["candidate_actions"] = ["taskize_execution"]
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="taskization",
+        action=action or "stay_taskization",
+        summary=task_state["summary"],
+        artifact_paths=[str(path)],
+    )
     return {
         "task_id": task_id,
         "consumed": True,
@@ -2647,12 +2888,16 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("spec_status", "frozen")
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
+        task_state.setdefault("current_task_spec_path", str(_current_task_spec_path(task["id"])))
         task_state.setdefault("draft_spec_path", "")
         task_state.setdefault("planning_stage", "")
         task_state.setdefault("last_freeze_artifact_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.freeze.json"))
         task_state.setdefault("last_plan_review_artifact_path", "")
         task_state.setdefault("last_criteria_alignment_artifact_path", "")
         task_state.setdefault("last_taskization_artifact_path", "")
+        task_state.setdefault("last_criteria_packet_path", str(_criteria_packet_path(task["id"])))
+        task_state.setdefault("last_validation_report_path", str(_validation_report_path(task["id"])))
+        task_state.setdefault("decision_log_path", str(_decision_log_path(task["id"])))
         task_state.setdefault("spec_user_confirmed", False)
         task_state.setdefault("confirmation_required", True)
         task_state.setdefault("confirmation_reason", "initial_frozen_spec")
@@ -2707,6 +2952,7 @@ def heartbeat(manifest: dict, state: dict) -> None:
     ensure_supervisor_session(manifest, state)
     for task in manifest.get("tasks", []):
         _sync_spec_confirmation_state(manifest, state, task["id"])
+        _sync_task_artifacts(manifest, state, task["id"])
         _refresh_task_status_from_dependencies(manifest, state, task["id"])
         _refresh_confirmation_request(manifest, state, task["id"])
         _refresh_direction_change_request(manifest, state, task["id"])
@@ -2802,6 +3048,7 @@ def heartbeat(manifest: dict, state: dict) -> None:
             else:
                 task_state["status"] = "blocked"
         _sync_spec_confirmation_state(manifest, state, task["id"])
+        _sync_task_artifacts(manifest, state, task["id"])
         _refresh_confirmation_request(manifest, state, task["id"])
         _enforce_confirmation_gate(manifest, state, task["id"])
 
