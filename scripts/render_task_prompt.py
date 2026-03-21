@@ -8,10 +8,23 @@ import hashlib
 import json
 from pathlib import Path
 
-from spec_contract import find_ralph_spec, load_effective_task_spec, normalize_review_checklist
+from spec_contract import (
+    find_ralph_spec,
+    load_effective_task_spec,
+    load_working_task_spec,
+    normalize_review_checklist,
+)
 
 
-VALID_MODES = {"worker", "validator", "repair", "semantic_replay", "resolution"}
+VALID_MODES = {
+    "worker",
+    "validator",
+    "repair",
+    "semantic_replay",
+    "resolution",
+    "plan_review",
+    "criteria_alignment",
+}
 RESOLUTION_ATTEMPT_BUDGET = 3
 
 
@@ -157,6 +170,10 @@ def _read_report(runtime_root: Path, task_id: str, task_state: dict, current_ral
         candidates.append(report_dir / f"{current_ralph_id}.validator.json")
     elif mode == "repair":
         candidates.append(report_dir / "repair.json")
+    elif mode == "plan_review":
+        candidates.append(report_dir / "plan_review.json")
+    elif mode == "criteria_alignment":
+        candidates.append(report_dir / "criteria_alignment.json")
     elif mode == "resolution":
         resolution_report = str(task_state.get("last_resolution_report_path") or "").strip()
         if resolution_report:
@@ -247,11 +264,20 @@ def _infer_mode(task_state: dict) -> str:
         return "semantic_replay"
     if status == "resolution_in_progress":
         return "resolution"
+    spec_status = str(task_state.get("spec_status") or "").strip()
+    if spec_status == "draft":
+        return "plan_review"
+    if spec_status == "alignment_pending":
+        return "criteria_alignment"
     return "worker"
 
 
 def _task_spec(task: dict, task_state: dict, runtime_root: Path) -> dict:
     return load_effective_task_spec(task, task_state, runtime_root)
+
+
+def _working_task_spec(task: dict, task_state: dict, runtime_root: Path) -> dict:
+    return load_working_task_spec(task, task_state, runtime_root)
 
 
 def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> tuple[dict[str, str], str]:
@@ -522,6 +548,101 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
     }
 
 
+def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    task_spec = _working_task_spec(task, task_state, runtime_root)
+    last_report = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "plan_review")
+    paths = _default_task_paths(task, task_state, runtime_root)
+    risk = _risk(task_spec)
+    return {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "spec_status": str(task_state.get("spec_status") or task_spec.get("spec_status") or "draft"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or "n/a"),
+        "draft_spec_path": str(task_state.get("draft_spec_path") or runtime_root / "specs" / task["id"] / "draft.json"),
+        "plan_review_path": str(runtime_root / "reports" / task["id"] / "plan_review.json"),
+        "criteria_alignment_path": str(runtime_root / "reports" / task["id"] / "criteria_alignment.json"),
+        "spec_invalidated_reason": str(task_state.get("spec_invalidated_reason") or "none"),
+        "risk_level": str(risk.get("risk_level") or "unknown"),
+        "tripwire_sensitive": str(bool(risk.get("tripwire_sensitive"))).lower(),
+        "assessment_confidence": str(risk.get("assessment_confidence") or "unknown"),
+        "acceptance_criteria": _bullet_list([str(item) for item in task_spec.get("acceptance_criteria", [])]),
+        "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
+        "evidence_required": _bullet_list([str(item) for item in task_spec.get("evidence_required", [])]),
+        "non_goals": _bullet_list([str(item) for item in task_spec.get("non_goals", [])]),
+        "assumptions": _bullet_list([str(item) for item in task_spec.get("assumptions", [])]),
+        "review_checklist": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            empty="- No review checklist recorded",
+        ),
+        "remediation_policy": _format_value(task_spec.get("remediation_policy"), empty="- No remediation policy recorded"),
+        "background_context": _background_context(manifest, task, None, runtime_root),
+        "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
+        "prior_plan_review_summary": str(last_report.get("summary") or "No previous plan review summary recorded."),
+        "prior_plan_review_findings": _bullet_list(
+            [str(item) for item in last_report.get("findings", [])],
+            empty="- No prior findings recorded",
+        ),
+        "prior_open_questions": _bullet_list(
+            [str(item) for item in last_report.get("open_questions", [])],
+            empty="- No prior open questions recorded",
+        ),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+    }
+
+
+def _criteria_alignment_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    task_spec = _working_task_spec(task, task_state, runtime_root)
+    last_report = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "criteria_alignment")
+    plan_review = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "plan_review")
+    paths = _default_task_paths(task, task_state, runtime_root)
+    risk = _risk(task_spec)
+    return {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "spec_status": str(task_state.get("spec_status") or task_spec.get("spec_status") or "alignment_pending"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or "n/a"),
+        "draft_spec_path": str(task_state.get("draft_spec_path") or runtime_root / "specs" / task["id"] / "draft.json"),
+        "plan_review_path": str(runtime_root / "reports" / task["id"] / "plan_review.json"),
+        "criteria_alignment_path": str(runtime_root / "reports" / task["id"] / "criteria_alignment.json"),
+        "risk_level": str(risk.get("risk_level") or "unknown"),
+        "tripwire_sensitive": str(bool(risk.get("tripwire_sensitive"))).lower(),
+        "assessment_confidence": str(risk.get("assessment_confidence") or "unknown"),
+        "acceptance_criteria": _bullet_list([str(item) for item in task_spec.get("acceptance_criteria", [])]),
+        "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
+        "evidence_required": _bullet_list([str(item) for item in task_spec.get("evidence_required", [])]),
+        "non_goals": _bullet_list([str(item) for item in task_spec.get("non_goals", [])]),
+        "assumptions": _bullet_list([str(item) for item in task_spec.get("assumptions", [])]),
+        "review_checklist": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            empty="- No review checklist recorded",
+        ),
+        "remediation_policy": _format_value(task_spec.get("remediation_policy"), empty="- No remediation policy recorded"),
+        "background_context": _background_context(manifest, task, None, runtime_root),
+        "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
+        "plan_review_summary": str(plan_review.get("summary") or "No plan review summary recorded."),
+        "plan_review_findings": _bullet_list(
+            [str(item) for item in plan_review.get("findings", [])],
+            empty="- No plan review findings recorded",
+        ),
+        "prior_alignment_summary": str(last_report.get("summary") or "No previous criteria alignment summary recorded."),
+        "prior_alignment_decisions": _bullet_list(
+            [str(item) for item in last_report.get("decisions", [])],
+            empty="- No prior criteria decisions recorded",
+        ),
+        "prior_open_questions": _bullet_list(
+            [str(item) for item in last_report.get("open_questions", [])],
+            empty="- No prior open questions recorded",
+        ),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+    }
+
+
 def _template_path(runtime_root: Path, mode: str, explicit: Path | None) -> Path:
     if explicit is not None:
         return explicit
@@ -531,6 +652,8 @@ def _template_path(runtime_root: Path, mode: str, explicit: Path | None) -> Path
         "repair": "repair_prompt.md.tmpl",
         "semantic_replay": "semantic_replay_prompt.md.tmpl",
         "resolution": "resolution_prompt.md.tmpl",
+        "plan_review": "plan_review_prompt.md.tmpl",
+        "criteria_alignment": "criteria_alignment_prompt.md.tmpl",
     }
     return runtime_root / "templates" / mapping[mode]
 
@@ -547,6 +670,10 @@ def _output_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: 
         return task_dir / "repair.md"
     if mode == "resolution":
         return task_dir / "resolution.md"
+    if mode == "plan_review":
+        return task_dir / "plan_review.md"
+    if mode == "criteria_alignment":
+        return task_dir / "criteria_alignment.md"
     return task_dir / "semantic_replay.md"
 
 
@@ -560,6 +687,10 @@ def _report_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: 
         return report_dir / "repair.json"
     if mode == "resolution":
         return report_dir / "resolution.json"
+    if mode == "plan_review":
+        return report_dir / "plan_review.json"
+    if mode == "criteria_alignment":
+        return report_dir / "criteria_alignment.json"
     return report_dir / "semantic_replay.json"
 
 
@@ -592,6 +723,10 @@ def main() -> None:
         values = _repair_values(manifest, task, task_state, runtime_root)
     elif mode == "resolution":
         values = _resolution_values(manifest, task, task_state, runtime_root)
+    elif mode == "plan_review":
+        values = _plan_review_values(manifest, task, task_state, runtime_root)
+    elif mode == "criteria_alignment":
+        values = _criteria_alignment_values(manifest, task, task_state, runtime_root)
     else:
         values = _semantic_replay_values(manifest, task, task_state, runtime_root)
 

@@ -52,6 +52,23 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
      --mode validator
    ```
 
+   When a task is in upstream spec work instead of execution, render the
+   first-class stage prompts with:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1 \
+     --mode plan_review
+
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1 \
+     --mode criteria_alignment
+   ```
+
 6. Launch workers from the materialized local runtime. Do not keep running the long-lived workflow from the original skill path. Use [`references/agent-invocation.md`](agent-invocation.md) for the standard `tmux + codex` launch and prompt-injection contract.
 7. On a block:
    - gather conflicted paths from `git merge-tree`, `git diff`, or an existing report;
@@ -97,6 +114,10 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
   - `--mode freeze` to mint `vNNNN.json` plus `vNNNN.freeze.json`;
   - `--mode reopen_alignment` to materialize `criteria_alignment.json` and refresh `draft.json`;
   - `--mode reopen_draft` to materialize `plan_review.json` and refresh `draft.json`.
+- `render_task_prompt.py` now covers upstream stage prompts too:
+  - `plan_review` for `spec_status=draft`
+  - `criteria_alignment` for `spec_status=alignment_pending`
+  - these reuse the resolution session lane, but they are distinct prompt/report modes.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
 - `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.

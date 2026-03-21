@@ -15,6 +15,8 @@ VALID_KINDS = {
     "repair",
     "semantic_replay",
     "resolution",
+    "plan_review",
+    "criteria_alignment",
     "supervisor",
 }
 VALIDATOR_OUTCOMES = {"passed", "inconclusive", "review_failed", "invalidated"}
@@ -22,6 +24,8 @@ VALIDATOR_FAILURE_SCOPES = {"local", "structural"}
 REPAIR_STATUSES = {"ready_to_retry", "needs_semantic_replay", "failed"}
 REPLAY_STATUSES = {"ready_to_retry", "failed"}
 RESOLUTION_SCOPES = {"execution", "spec"}
+PLAN_REVIEW_ACTIONS = {"advance_to_alignment", "stay_draft", "launch_resolution"}
+CRITERIA_ALIGNMENT_ACTIONS = {"freeze_spec", "stay_alignment", "reopen_draft", "launch_resolution"}
 SUPERVISOR_UPDATE_OPERATIONS = {"append_markdown", "replace_text"}
 
 
@@ -322,6 +326,38 @@ def _validate_supervisor(report: dict, args: argparse.Namespace, errors: list[st
         warnings.append("manual_review is disallowed by supervisor policy; prefer launch_resolution")
 
 
+def _validate_plan_review(report: dict, args: argparse.Namespace, errors: list[str], warnings: list[str]) -> None:
+    report_kind = _require_string(report, "report_kind", errors)
+    _match_expected(report_kind, "plan_review", "report_kind", errors)
+    _match_expected(_require_string(report, "task_id", errors), args.task_id, "task_id", errors)
+    _match_expected(_require_string(report, "spec_version", errors), args.spec_version, "spec_version", errors)
+    _require_string(report, "draft_spec_path", errors)
+    _require_string(report, "summary", errors)
+    action = _require_string(report, "recommended_action", errors)
+    if action and action not in PLAN_REVIEW_ACTIONS:
+        errors.append(f"recommended_action must be one of {sorted(PLAN_REVIEW_ACTIONS)}")
+    _require_string_list(report, "findings", errors)
+    _require_string_list(report, "open_questions", errors)
+    if action == "advance_to_alignment" and report.get("open_questions") not in ([], None):
+        warnings.append("advance_to_alignment plan review should usually leave no open_questions")
+
+
+def _validate_criteria_alignment(report: dict, args: argparse.Namespace, errors: list[str], warnings: list[str]) -> None:
+    report_kind = _require_string(report, "report_kind", errors)
+    _match_expected(report_kind, "criteria_alignment", "report_kind", errors)
+    _match_expected(_require_string(report, "task_id", errors), args.task_id, "task_id", errors)
+    _match_expected(_require_string(report, "spec_version", errors), args.spec_version, "spec_version", errors)
+    _require_string(report, "draft_spec_path", errors)
+    _require_string(report, "summary", errors)
+    action = _require_string(report, "recommended_action", errors)
+    if action and action not in CRITERIA_ALIGNMENT_ACTIONS:
+        errors.append(f"recommended_action must be one of {sorted(CRITERIA_ALIGNMENT_ACTIONS)}")
+    _require_string_list(report, "decisions", errors)
+    _require_string_list(report, "open_questions", errors)
+    if action == "freeze_spec" and report.get("open_questions") not in ([], None):
+        warnings.append("freeze_spec criteria alignment should usually leave no open_questions")
+
+
 def _validate(kind: str, report: dict, args: argparse.Namespace) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -337,6 +373,10 @@ def _validate(kind: str, report: dict, args: argparse.Namespace) -> tuple[list[s
         _validate_repair_like(report, errors, valid_statuses=REPLAY_STATUSES, status_label="semantic replay")
     elif kind == "resolution":
         _validate_resolution(report, args, errors, warnings)
+    elif kind == "plan_review":
+        _validate_plan_review(report, args, errors, warnings)
+    elif kind == "criteria_alignment":
+        _validate_criteria_alignment(report, args, errors, warnings)
     elif kind == "supervisor":
         _validate_supervisor(report, args, errors, warnings)
     else:

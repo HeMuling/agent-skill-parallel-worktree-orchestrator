@@ -38,6 +38,8 @@ TEMPLATE_FILES = [
     "repair_prompt.md.tmpl",
     "semantic_replay_prompt.md.tmpl",
     "resolution_prompt.md.tmpl",
+    "plan_review_prompt.md.tmpl",
+    "criteria_alignment_prompt.md.tmpl",
     "supervisor_prompt.md.tmpl",
 ]
 NAME_REGISTRY_FILENAME = "name-registry.json"
@@ -140,6 +142,8 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "resolution_attempts": [],
         "last_resolution_report_path": "",
         "last_resolution_report_mtime_ns": 0,
+        "last_plan_review_report_mtime_ns": 0,
+        "last_criteria_alignment_report_mtime_ns": 0,
         "spec_status": DEFAULT_SPEC_STATUS,
         "spec_version": DEFAULT_SPEC_VERSION,
         "frozen_spec_path": str(spec_path),

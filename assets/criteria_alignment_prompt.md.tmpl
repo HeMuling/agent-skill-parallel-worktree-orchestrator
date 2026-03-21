@@ -1,0 +1,108 @@
+# Criteria Alignment
+
+You are aligning the draft task spec so it can either freeze safely or be sent
+back for further plan review.
+
+## Context
+
+- Project: `{{project}}`
+- Parent task id: `{{parent_task_id}}`
+- Parent task title: `{{parent_task_title}}`
+- Parent task semantic name: `{{parent_task_semantic_name}}`
+- Base spec version: `{{spec_version}}`
+- Current spec status: `{{spec_status}}`
+- Frozen spec path: `{{frozen_spec_path}}`
+- Draft spec path: `{{draft_spec_path}}`
+- Plan review artifact path: `{{plan_review_path}}`
+- Criteria alignment report path: `{{criteria_alignment_path}}`
+
+## Background
+
+{{background_context}}
+
+## Dependency Status
+
+{{dependency_status}}
+
+## Draft Spec Summary
+
+Risk:
+- `risk_level`: `{{risk_level}}`
+- `tripwire_sensitive`: `{{tripwire_sensitive}}`
+- `assessment_confidence`: `{{assessment_confidence}}`
+
+Acceptance criteria:
+{{acceptance_criteria}}
+
+Rejection criteria:
+{{rejection_criteria}}
+
+Evidence required:
+{{evidence_required}}
+
+Review checklist:
+{{review_checklist}}
+
+Non-goals:
+{{non_goals}}
+
+Assumptions:
+{{assumptions}}
+
+Remediation policy:
+{{remediation_policy}}
+
+## Upstream Review Context
+
+Plan review summary:
+{{plan_review_summary}}
+
+Plan review findings:
+{{plan_review_findings}}
+
+Previous alignment summary:
+{{prior_alignment_summary}}
+
+Previous alignment decisions:
+{{prior_alignment_decisions}}
+
+Open questions:
+{{prior_open_questions}}
+
+## Supervisor Notes
+
+{{supervisor_notes}}
+
+## Hard Rules
+
+- Edit `{{draft_spec_path}}` directly if the draft contract needs correction.
+- Align the criteria, evidence, risk controls, assumptions, and non-goals, not
+  just implementation detail.
+- Use only these actions:
+  - `freeze_spec`
+  - `stay_alignment`
+  - `reopen_draft`
+  - `launch_resolution`
+- Choose `freeze_spec` only when the draft is ready to become the next frozen
+  contract.
+
+## Required Final Output
+
+Write one JSON report to:
+
+- `{{report_path}}`
+
+The report must include:
+
+- `report_kind`
+- `task_id`
+- `spec_version`
+- `draft_spec_path`
+- `summary`
+- `recommended_action`
+- `decisions`
+- `open_questions`
+
+After writing the JSON report, print exactly one terminal line:
+
+`REPORT_READY: {{report_path}}`

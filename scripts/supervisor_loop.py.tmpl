@@ -250,6 +250,14 @@ def _replay_report_path(task_id: str) -> Path:
     return _report_path(task_id, "semantic_replay.json")
 
 
+def _plan_review_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "plan_review.json")
+
+
+def _criteria_alignment_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "criteria_alignment.json")
+
+
 def _supervisor_apply_report_path(task_id: str) -> Path:
     return _report_path(task_id, "supervisor_updates.apply.json")
 
@@ -871,10 +879,14 @@ def _reopen_task_spec(
         task_state["last_plan_review_artifact_path"] = str(
             reopen_result.get("artifact_path") or _plan_review_artifact_path(task_id)
         )
+        task_state["last_plan_review_report_mtime_ns"] = _path_mtime_ns(Path(task_state["last_plan_review_artifact_path"]))
         task_state["last_criteria_alignment_artifact_path"] = ""
     else:
         task_state["last_criteria_alignment_artifact_path"] = str(
             reopen_result.get("artifact_path") or _criteria_alignment_artifact_path(task_id)
+        )
+        task_state["last_criteria_alignment_report_mtime_ns"] = _path_mtime_ns(
+            Path(task_state["last_criteria_alignment_artifact_path"])
         )
         task_state["spec_invalidated_reason"] = ""
     task_state["confirmation_required"] = False
@@ -1016,43 +1028,44 @@ def provision_fresh_worktree(manifest: dict, state: dict, task_id: str, *, sourc
     return result
 
 
-def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, report: dict, report_path: str) -> dict:
+def _freeze_task_spec(
+    manifest: dict,
+    state: dict,
+    task_id: str,
+    *,
+    summary: str,
+    review_artifact_paths: list[str],
+    proposal_path: str = "",
+    failure_summary: str,
+    rewrite_action: str,
+) -> dict:
     task_state = state["tasks"][task_id]
-    proposal_path = str(report.get("proposed_spec_changes_path") or "").strip()
-    if not proposal_path:
-        task_state["status"] = "blocked"
-        task_state["summary"] = "Spec resolution passed without proposed_spec_changes_path"
-        task_state["candidate_actions"] = ["rewrite_resolution_report"]
-        return {
-            "task_id": task_id,
-            "frozen": False,
-            "reason": "missing_proposed_spec_changes_path",
-        }
-
     save_state(state)
     cmd = [
         "python3",
         str(SCRIPTS_DIR / "manage_task_spec.py"),
+        "--mode",
+        "freeze",
         "--manifest",
         str(MANIFEST_PATH),
         "--state",
         str(STATE_PATH),
         "--task-id",
         task_id,
-        "--proposal",
-        proposal_path,
         "--summary",
-        str(report.get("summary") or "Spec resolution completed"),
+        summary,
     ]
-    for artifact_path in _review_artifact_paths(task_state, report_path):
+    if proposal_path:
+        cmd.extend(["--proposal", proposal_path])
+    for artifact_path in _dedupe_strings(review_artifact_paths):
         cmd.extend(["--review-artifact-path", artifact_path])
     freeze_result: dict
     try:
         freeze_result = _run_json(cmd)
     except subprocess.CalledProcessError as exc:
         task_state["status"] = "blocked"
-        task_state["summary"] = exc.stderr.strip() or exc.stdout.strip() or "Spec refreeze failed"
-        task_state["candidate_actions"] = ["rewrite_spec_proposal"]
+        task_state["summary"] = exc.stderr.strip() or exc.stdout.strip() or failure_summary
+        task_state["candidate_actions"] = [rewrite_action]
         return {
             "task_id": task_id,
             "frozen": False,
@@ -1089,6 +1102,43 @@ def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, 
         "freeze_artifact_path": task_state["last_freeze_artifact_path"],
         "user_confirmed": task_state["spec_user_confirmed"],
     }
+
+
+def freeze_task_spec_from_resolution(manifest: dict, state: dict, task_id: str, report: dict, report_path: str) -> dict:
+    task_state = state["tasks"][task_id]
+    proposal_path = str(report.get("proposed_spec_changes_path") or "").strip()
+    if not proposal_path:
+        task_state["status"] = "blocked"
+        task_state["summary"] = "Spec resolution passed without proposed_spec_changes_path"
+        task_state["candidate_actions"] = ["rewrite_resolution_report"]
+        return {
+            "task_id": task_id,
+            "frozen": False,
+            "reason": "missing_proposed_spec_changes_path",
+        }
+    return _freeze_task_spec(
+        manifest,
+        state,
+        task_id,
+        summary=str(report.get("summary") or "Spec resolution completed"),
+        review_artifact_paths=_review_artifact_paths(task_state, report_path),
+        proposal_path=proposal_path,
+        failure_summary="Spec refreeze failed",
+        rewrite_action="rewrite_spec_proposal",
+    )
+
+
+def freeze_task_spec_from_alignment(manifest: dict, state: dict, task_id: str, report: dict, report_path: str) -> dict:
+    task_state = state["tasks"][task_id]
+    return _freeze_task_spec(
+        manifest,
+        state,
+        task_id,
+        summary=str(report.get("summary") or "Criteria alignment completed"),
+        review_artifact_paths=_review_artifact_paths(task_state, report_path),
+        failure_summary="Spec freeze from alignment failed",
+        rewrite_action="rewrite_alignment_report",
+    )
 
 
 def consume_worker_report(manifest: dict, state: dict, task_id: str) -> dict:
@@ -1426,7 +1476,15 @@ def _dispatch_mode(task_state: dict) -> str | None:
         return None
     status = str(task_state.get("status") or "").strip()
     spec_status = str(task_state.get("spec_status") or "").strip()
-    if spec_status in {"draft", "alignment_pending", "invalidated"}:
+    if spec_status == "draft":
+        if status == "resolution_in_progress":
+            return "resolution"
+        return "plan_review"
+    if spec_status == "alignment_pending":
+        if status == "resolution_in_progress":
+            return "resolution"
+        return "criteria_alignment"
+    if spec_status == "invalidated":
         if status == "resolution_in_progress":
             return "resolution"
         return None
@@ -1456,7 +1514,7 @@ def _session_for_mode(task_state: dict, mode: str) -> str:
         return str(task_state["repair_session"])
     if mode == "semantic_replay":
         return str(task_state["replay_session"])
-    if mode == "resolution":
+    if mode in {"resolution", "plan_review", "criteria_alignment"}:
         return str(task_state["resolution_session"])
     return str(task_state["session"])
 
@@ -1692,6 +1750,109 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
         "recommended_action": report.get("recommended_route") or report.get("recommended_action"),
         "report_path": str(path),
         "report": report,
+    }
+
+
+def consume_plan_review_report(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    path = _plan_review_report_path(task_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_plan_review_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    validation = _validate_report(
+        "plan_review",
+        path,
+        task_id=task_id,
+        spec_version=str(task_state.get("spec_version") or ""),
+    )
+    if not validation.get("valid"):
+        return _reject_invalid_report(task_state, "plan_review", path, validation, status="blocked")
+
+    report = validation["report"]
+    task_state["last_plan_review_artifact_path"] = str(path)
+    task_state["last_plan_review_report_mtime_ns"] = mtime_ns
+    task_state["draft_spec_path"] = str(report.get("draft_spec_path") or task_state.get("draft_spec_path") or "")
+    task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["status"] = "blocked"
+    action = str(report.get("recommended_action") or "").strip()
+    _reset_prompt_state(task_state)
+
+    if action == "advance_to_alignment":
+        task_state["spec_status"] = "alignment_pending"
+        task_state["last_criteria_alignment_report_mtime_ns"] = _path_mtime_ns(_criteria_alignment_report_path(task_id))
+        task_state["candidate_actions"] = ["align_criteria"]
+    elif action == "launch_resolution":
+        task_state["candidate_actions"] = ["launch_resolution"]
+        task_state["resolution_scope"] = "spec"
+        queue_resolution(manifest, state, task_id)
+    else:
+        task_state["spec_status"] = "draft"
+        task_state["candidate_actions"] = ["review_plan_draft"]
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "recommended_action": action,
+    }
+
+
+def consume_criteria_alignment_report(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    path = _criteria_alignment_report_path(task_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_criteria_alignment_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    validation = _validate_report(
+        "criteria_alignment",
+        path,
+        task_id=task_id,
+        spec_version=str(task_state.get("spec_version") or ""),
+    )
+    if not validation.get("valid"):
+        return _reject_invalid_report(task_state, "criteria_alignment", path, validation, status="blocked")
+
+    report = validation["report"]
+    task_state["last_criteria_alignment_artifact_path"] = str(path)
+    task_state["last_criteria_alignment_report_mtime_ns"] = mtime_ns
+    task_state["draft_spec_path"] = str(report.get("draft_spec_path") or task_state.get("draft_spec_path") or "")
+    task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["status"] = "blocked"
+    action = str(report.get("recommended_action") or "").strip()
+    _reset_prompt_state(task_state)
+
+    if action == "freeze_spec":
+        freeze_result = freeze_task_spec_from_alignment(manifest, state, task_id, report, str(path))
+        return {
+            "task_id": task_id,
+            "consumed": True,
+            "report_path": str(path),
+            "recommended_action": action,
+            "frozen": bool(freeze_result.get("frozen")),
+        }
+    if action == "reopen_draft":
+        task_state["spec_status"] = "draft"
+        task_state["last_plan_review_report_mtime_ns"] = _path_mtime_ns(_plan_review_report_path(task_id))
+        task_state["candidate_actions"] = ["review_plan_draft"]
+    elif action == "launch_resolution":
+        task_state["candidate_actions"] = ["launch_resolution"]
+        task_state["resolution_scope"] = "spec"
+        queue_resolution(manifest, state, task_id)
+    else:
+        task_state["spec_status"] = "alignment_pending"
+        task_state["candidate_actions"] = ["align_criteria"]
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "recommended_action": action,
     }
 
 
@@ -2142,6 +2303,8 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("resolution_attempts", [])
         task_state.setdefault("last_resolution_report_path", "")
         task_state.setdefault("last_resolution_report_mtime_ns", 0)
+        task_state.setdefault("last_plan_review_report_mtime_ns", 0)
+        task_state.setdefault("last_criteria_alignment_report_mtime_ns", 0)
         task_state.setdefault("spec_status", "frozen")
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
@@ -2196,10 +2359,17 @@ def heartbeat(manifest: dict, state: dict) -> None:
         status = str(task_state.get("status") or "").strip()
         spec_status = str(task_state.get("spec_status") or "").strip()
         resolution_active = status == "resolution_in_progress" or bool(task_state.get("resolution_case_id"))
-        if spec_status not in {"draft", "alignment_pending", "invalidated"}:
+        if spec_status == "draft":
+            consume_plan_review_report(manifest, state, task["id"])
+        elif spec_status == "alignment_pending":
+            consume_criteria_alignment_report(manifest, state, task["id"])
+        elif spec_status not in {"invalidated"}:
             consume_worker_report(manifest, state, task["id"])
             consume_parent_report(manifest, state, task["id"])
             consume_validator_report(manifest, state, task["id"])
+        task_state = state["tasks"][task["id"]]
+        status = str(task_state.get("status") or "").strip()
+        resolution_active = status == "resolution_in_progress" or bool(task_state.get("resolution_case_id"))
         resolution_result = consume_resolution_report(state, task["id"]) if resolution_active else {"consumed": False}
         consume_supervisor_decision_report(manifest, state, task["id"])
         if resolution_result.get("consumed") and resolution_result.get("resolved"):

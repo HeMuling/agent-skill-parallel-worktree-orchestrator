@@ -79,9 +79,6 @@ def _proposal(args: argparse.Namespace) -> dict:
 
 
 def _freeze(args: argparse.Namespace) -> dict:
-    if args.proposal is None:
-        raise SystemExit("--proposal is required when --mode=freeze")
-
     manifest, state, task, task_state, runtime_root = _base_context(args)
     base_spec = load_working_task_spec(task, task_state, runtime_root)
     proposal = _proposal(args)
