@@ -1,10 +1,40 @@
 # 子设计 05：修复、路由与 Merge Surface
 
-> 状态：暂定设计记录，未实现。
+> 状态：部分实现；本文记录当前落地与剩余缺口。
 
 ## 目标
 
 定义 failure type、remediation route、fresh worktree 的触发条件，以及 `Class A/B/C` 如何影响默认路由。
+
+## 当前实现对照
+
+已经落地：
+
+- validator / repair 路由已经进入 runtime：
+  - `launch_repair`
+  - `launch_semantic_replay`
+  - `launch_resolution`
+  - `require_fresh_worktree`
+- merge preflight 已经按 `Class A/B/C` 对冲突路径分类，并给出：
+  - `auto_resolve_doc`
+  - `semantic_replay`
+  - `normal_merge`
+  - `launch_resolution`
+- fresh worktree 已经有 first-class runtime 流程：
+  - archive 旧 worktree / branch
+  - 记录 `fresh_worktree_history`
+  - 重新 provision 干净 worktree
+- `resolution_scope = execution | spec` 已接入 runtime 与 resolution report contract。
+- `Class A` 的 worker → supervisor `supervisor_updates` 消费路径已存在，shared-doc final write 已可由 supervisor 执行。
+
+仍未完全落地：
+
+- `follow-up in same session` 还不是 first-class runtime artifact；当前更接近 `retry_local`。
+- `same worktree remediation Ralph task` 还不是独立 lifecycle；当前更多被折叠进：
+  - `retry_local`
+  - `gather_evidence`
+- 文中的 remediation 矩阵还不是逐项一一映射到 runtime state / action 名字。
+- `Class A` merge preflight 虽然会产出 `auto_resolve_doc`，但这条路还没有形成完整的自动闭环；当前仍更接近 supervisor 阻塞后介入。
 
 ## 失败类型
 
@@ -30,21 +60,27 @@
 
 ## 最小 remediation 路由矩阵
 
+下面记录的是当前设计目标与 runtime 的最近似映射，不代表每一项都已经有独立的一等状态或 artifact。
+
 ### `implementation defect`
 
-- pre-commit、局部、spec 未变：`follow-up in same session`
-- 已有 formal commit，但仍属局部实现问题：`same worktree remediation Ralph task`
+- pre-commit、局部、spec 未变：设计目标是 `follow-up in same session`
+  - 当前 runtime 更接近 `retry_local`
+- 已有 formal commit，但仍属局部实现问题：设计目标是 `same worktree remediation Ralph task`
+  - 当前还没有独立 remediation Ralph lifecycle
 - 涉及共享面：`repair` 或 `replay`
 
 ### `evidence deficit`
 
 - 默认不先改实现
 - 先在当前 worktree 或 sidecar validator 中补证据
+  - 当前 runtime 更接近 `gather_evidence`
 - 同一 `spec_version` 下连续两次 `inconclusive` 且仍无清晰证据路径：升级到 `spec resolution`
 
 ### `review_failed(local)`
 
-- 默认 `same worktree remediation Ralph task`
+- 设计目标是默认 `same worktree remediation Ralph task`
+  - 当前 runtime 更接近 `retry_local`
 - 若问题位于共享面，则按 file class 进入 `repair` 或 `replay`
 
 ### `review_failed(structural)`
@@ -79,6 +115,11 @@
 - 不存在 provenance 污染
 - 不需要用户重新确认
 - 问题局部且可验证
+
+补充说明：
+
+- 这一概念当前还没有独立 runtime artifact。
+- 现有实现里最接近它的是 `retry_local`。
 
 ## Fresh Worktree 的正式触发条件
 
@@ -208,6 +249,11 @@
 - worker 可以给出实现建议或 `supervisor_updates`
 - 不应把最终闭环建立在 worker 直接修改 Class A 文件之上
 
+当前实现说明：
+
+- worker → `supervisor_updates` → supervisor final write 已落地。
+- 但 merge preflight 的 `auto_resolve_doc` 还不是完整自动闭环；当前更接近“识别出需要 supervisor 介入”。
+
 ### `Class B`
 
 - 默认风险下限为 `medium`
@@ -228,3 +274,8 @@
 - `follow-up` 是最便宜路径，但前提严格
 - `fresh worktree` 是少数 hard case 的正式路线，不是通用修复工具
 - `Class A/B/C` 已经足够承担 merge surface 对控制流的影响
+
+当前实际结论补充：
+
+- `repair / replay / resolution / fresh worktree` 已经不是纯概念，而是部分进入了 runtime。
+- 当前最大的 gap 不是“完全未实现”，而是文档矩阵与 runtime 命名、状态粒度仍未完全对齐。
