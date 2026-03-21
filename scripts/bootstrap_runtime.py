@@ -50,6 +50,7 @@ TEMPLATE_FILES = [
     "plan_review_prompt.md.tmpl",
     "criteria_alignment_prompt.md.tmpl",
     "taskization_prompt.md.tmpl",
+    "taskization_commit_prompt.md.tmpl",
     "supervisor_prompt.md.tmpl",
 ]
 NAME_REGISTRY_FILENAME = "name-registry.json"
@@ -167,6 +168,8 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "last_plan_review_report_mtime_ns": 0,
         "last_criteria_alignment_report_mtime_ns": 0,
         "last_taskization_report_mtime_ns": 0,
+        "last_taskization_draft_report_mtime_ns": 0,
+        "last_taskization_commit_report_mtime_ns": 0,
         "spec_status": DEFAULT_SPEC_STATUS,
         "spec_version": DEFAULT_SPEC_VERSION,
         "frozen_spec_path": str(spec_path),
@@ -177,6 +180,8 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "last_plan_review_artifact_path": "",
         "last_criteria_alignment_artifact_path": "",
         "last_taskization_artifact_path": "",
+        "last_taskization_draft_artifact_path": "",
+        "last_taskization_commit_artifact_path": "",
         "last_criteria_packet_path": str(report_dir / "criteria_packet.json"),
         "last_validation_report_path": str(report_dir / "validation_report.json"),
         "decision_log_path": str(report_dir / "decision_log.md"),

@@ -1,7 +1,7 @@
-# Taskization
+# Taskization Draft
 
-You are converting the aligned draft task spec into an execution-ready Ralph
-task graph without relaxing the aligned criteria.
+You are drafting the Ralph-task graph from aligned criteria before that graph is
+committed as the formal execution surface.
 
 ## Context
 
@@ -13,7 +13,8 @@ task graph without relaxing the aligned criteria.
 - Current spec status: `{{spec_status}}`
 - Draft spec path: `{{draft_spec_path}}`
 - Criteria alignment artifact path: `{{criteria_alignment_path}}`
-- Taskization report path: `{{taskization_path}}`
+- Taskization draft report path: `{{taskization_path}}`
+- Next taskization commit report path: `{{taskization_commit_path}}`
 
 ## Role Contract
 
@@ -96,16 +97,16 @@ Open questions:
 
 ## Hard Rules
 
-- Edit `{{draft_spec_path}}` directly if the Ralph-task graph needs correction.
+- Edit `{{draft_spec_path}}` directly if the Ralph-task graph draft needs correction.
 - Do not relax aligned acceptance criteria, rejection criteria, evidence, or
   non-goals here. If those must change, return `reopen_alignment`.
 - Use only these actions:
-  - `freeze_spec`
-  - `stay_taskization`
+  - `advance_to_taskization_commit`
+  - `stay_taskization_draft`
   - `reopen_alignment`
   - `launch_resolution`
-- Choose `freeze_spec` only when the Ralph-task graph, dependency order, and
-  execution surface are coherent enough for formal freeze.
+- Choose `advance_to_taskization_commit` only when the Ralph-task graph draft
+  is coherent enough to be committed without silently changing criteria later.
 
 ## Required Final Output
 

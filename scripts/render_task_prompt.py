@@ -30,6 +30,8 @@ VALID_MODES = {
     "resolution",
     "plan_review",
     "criteria_alignment",
+    "taskization_draft",
+    "taskization_commit",
     "taskization",
 }
 RESOLUTION_ATTEMPT_BUDGET = 3
@@ -181,8 +183,12 @@ def _read_report(runtime_root: Path, task_id: str, task_state: dict, current_ral
         candidates.append(report_dir / "plan_review.json")
     elif mode == "criteria_alignment":
         candidates.append(report_dir / "criteria_alignment.json")
+    elif mode == "taskization_draft":
+        candidates.append(report_dir / "taskization_draft.json")
+    elif mode == "taskization_commit":
+        candidates.append(report_dir / "taskization_commit.json")
     elif mode == "taskization":
-        candidates.append(report_dir / "taskization.json")
+        candidates.append(report_dir / "taskization_draft.json")
     elif mode == "resolution":
         resolution_report = str(task_state.get("last_resolution_report_path") or "").strip()
         if resolution_report:
@@ -314,8 +320,11 @@ def _infer_mode(task_state: dict) -> str:
     if spec_status == "draft":
         return "plan_review"
     if spec_status == "alignment_pending":
-        if str(task_state.get("planning_stage") or "").strip() == "taskization":
-            return "taskization"
+        planning_stage = str(task_state.get("planning_stage") or "").strip()
+        if planning_stage == "taskization_commit":
+            return "taskization_commit"
+        if planning_stage in {"taskization", "taskization_draft"}:
+            return "taskization_draft"
         return "criteria_alignment"
     return "worker"
 
@@ -599,7 +608,8 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         "worktree_path": paths["worktree"],
         "draft_spec_path": str(runtime_root / "specs" / task["id"] / "draft.json"),
         "criteria_alignment_path": str(runtime_root / "reports" / task["id"] / "criteria_alignment.json"),
-        "taskization_path": str(runtime_root / "reports" / task["id"] / "taskization.json"),
+        "taskization_path": str(runtime_root / "reports" / task["id"] / "taskization_draft.json"),
+        "taskization_commit_path": str(runtime_root / "reports" / task["id"] / "taskization_commit.json"),
         "plan_review_path": str(runtime_root / "reports" / task["id"] / "plan_review.json"),
         "proposed_spec_changes_path": str(runtime_root / "reports" / task["id"] / f"{resolution_case_id}.spec.json"),
         "blocker_summary": blocker_summary,
@@ -687,7 +697,8 @@ def _criteria_alignment_values(manifest: dict, task: dict, task_state: dict, run
         "draft_spec_path": str(task_state.get("draft_spec_path") or runtime_root / "specs" / task["id"] / "draft.json"),
         "plan_review_path": str(runtime_root / "reports" / task["id"] / "plan_review.json"),
         "criteria_alignment_path": str(runtime_root / "reports" / task["id"] / "criteria_alignment.json"),
-        "taskization_path": str(runtime_root / "reports" / task["id"] / "taskization.json"),
+        "taskization_path": str(runtime_root / "reports" / task["id"] / "taskization_draft.json"),
+        "taskization_commit_path": str(runtime_root / "reports" / task["id"] / "taskization_commit.json"),
         "risk_level": str(risk.get("risk_level") or "unknown"),
         "tripwire_sensitive": str(bool(risk.get("tripwire_sensitive"))).lower(),
         "assessment_confidence": str(risk.get("assessment_confidence") or "unknown"),
@@ -746,9 +757,15 @@ def _ralph_task_summary(task_spec: dict) -> str:
     return _bullet_list(lines, empty="- No Ralph tasks recorded")
 
 
-def _taskization_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+def _taskization_draft_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
     task_spec = _working_task_spec(task, task_state, runtime_root)
-    last_report = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "taskization")
+    last_report = _read_report(
+        runtime_root,
+        task["id"],
+        task_state,
+        _current_ralph_id(task, task_state),
+        "taskization_draft",
+    )
     alignment_report = _read_report(
         runtime_root,
         task["id"],
@@ -766,7 +783,8 @@ def _taskization_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         "spec_status": str(task_state.get("spec_status") or task_spec.get("spec_status") or "alignment_pending"),
         "draft_spec_path": str(task_state.get("draft_spec_path") or runtime_root / "specs" / task["id"] / "draft.json"),
         "criteria_alignment_path": str(runtime_root / "reports" / task["id"] / "criteria_alignment.json"),
-        "taskization_path": str(runtime_root / "reports" / task["id"] / "taskization.json"),
+        "taskization_path": str(runtime_root / "reports" / task["id"] / "taskization_draft.json"),
+        "taskization_commit_path": str(runtime_root / "reports" / task["id"] / "taskization_commit.json"),
         "acceptance_criteria": _bullet_list([str(item) for item in task_spec.get("acceptance_criteria", [])]),
         "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
         "evidence_required": _bullet_list([str(item) for item in task_spec.get("evidence_required", [])]),
@@ -796,7 +814,80 @@ def _taskization_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         ),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
-    values.update(_role_values(manifest, task, task_spec, runtime_root, "taskization"))
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "taskization_draft"))
+    values.update(_artifact_values(task_state, runtime_root, task["id"]))
+    return values
+
+
+def _taskization_commit_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
+    task_spec = _working_task_spec(task, task_state, runtime_root)
+    commit_report = _read_report(
+        runtime_root,
+        task["id"],
+        task_state,
+        _current_ralph_id(task, task_state),
+        "taskization_commit",
+    )
+    draft_report = _read_report(
+        runtime_root,
+        task["id"],
+        task_state,
+        _current_ralph_id(task, task_state),
+        "taskization_draft",
+    )
+    alignment_report = _read_report(
+        runtime_root,
+        task["id"],
+        task_state,
+        _current_ralph_id(task, task_state),
+        "criteria_alignment",
+    )
+    paths = _default_task_paths(task, task_state, runtime_root)
+    values = {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "spec_status": str(task_state.get("spec_status") or task_spec.get("spec_status") or "alignment_pending"),
+        "draft_spec_path": str(task_state.get("draft_spec_path") or runtime_root / "specs" / task["id"] / "draft.json"),
+        "criteria_alignment_path": str(runtime_root / "reports" / task["id"] / "criteria_alignment.json"),
+        "taskization_draft_path": str(runtime_root / "reports" / task["id"] / "taskization_draft.json"),
+        "taskization_commit_path": str(runtime_root / "reports" / task["id"] / "taskization_commit.json"),
+        "acceptance_criteria": _bullet_list([str(item) for item in task_spec.get("acceptance_criteria", [])]),
+        "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
+        "evidence_required": _bullet_list([str(item) for item in task_spec.get("evidence_required", [])]),
+        "review_checklist": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            empty="- No review checklist recorded",
+        ),
+        "non_goals": _bullet_list([str(item) for item in task_spec.get("non_goals", [])]),
+        "assumptions": _bullet_list([str(item) for item in task_spec.get("assumptions", [])]),
+        "remediation_policy": _format_value(task_spec.get("remediation_policy"), empty="- No remediation policy recorded"),
+        "background_context": _background_context(manifest, task, None, runtime_root),
+        "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
+        "criteria_alignment_summary": str(alignment_report.get("summary") or "No criteria alignment summary recorded."),
+        "criteria_alignment_decisions": _bullet_list(
+            [str(item) for item in alignment_report.get("decisions", [])],
+            empty="- No criteria alignment decisions recorded",
+        ),
+        "taskization_draft_summary": str(draft_report.get("summary") or "No taskization draft summary recorded."),
+        "taskization_draft_decisions": _bullet_list(
+            [str(item) for item in draft_report.get("taskization_decisions", [])],
+            empty="- No taskization draft decisions recorded",
+        ),
+        "prior_commit_summary": str(commit_report.get("summary") or "No previous taskization commit summary recorded."),
+        "prior_commit_decisions": _bullet_list(
+            [str(item) for item in commit_report.get("taskization_decisions", [])],
+            empty="- No prior taskization commit decisions recorded",
+        ),
+        "prior_open_questions": _bullet_list(
+            [str(item) for item in (commit_report.get("open_questions") or draft_report.get("open_questions") or [])],
+            empty="- No prior open questions recorded",
+        ),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
+    }
+    values.update(_role_values(manifest, task, task_spec, runtime_root, "taskization_commit"))
     values.update(_artifact_values(task_state, runtime_root, task["id"]))
     return values
 
@@ -813,6 +904,8 @@ def _template_path(runtime_root: Path, mode: str, explicit: Path | None) -> Path
         "plan_review": "plan_review_prompt.md.tmpl",
         "criteria_alignment": "criteria_alignment_prompt.md.tmpl",
         "taskization": "taskization_prompt.md.tmpl",
+        "taskization_draft": "taskization_prompt.md.tmpl",
+        "taskization_commit": "taskization_commit_prompt.md.tmpl",
     }
     return runtime_root / "templates" / mapping[mode]
 
@@ -834,7 +927,11 @@ def _output_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: 
     if mode == "criteria_alignment":
         return task_dir / "criteria_alignment.md"
     if mode == "taskization":
-        return task_dir / "taskization.md"
+        return task_dir / "taskization_draft.md"
+    if mode == "taskization_draft":
+        return task_dir / "taskization_draft.md"
+    if mode == "taskization_commit":
+        return task_dir / "taskization_commit.md"
     return task_dir / "semantic_replay.md"
 
 
@@ -853,7 +950,11 @@ def _report_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: 
     if mode == "criteria_alignment":
         return report_dir / "criteria_alignment.json"
     if mode == "taskization":
-        return report_dir / "taskization.json"
+        return report_dir / "taskization_draft.json"
+    if mode == "taskization_draft":
+        return report_dir / "taskization_draft.json"
+    if mode == "taskization_commit":
+        return report_dir / "taskization_commit.json"
     return report_dir / "semantic_replay.json"
 
 
@@ -890,8 +991,10 @@ def main() -> None:
         values = _plan_review_values(manifest, task, task_state, runtime_root)
     elif mode == "criteria_alignment":
         values = _criteria_alignment_values(manifest, task, task_state, runtime_root)
-    elif mode == "taskization":
-        values = _taskization_values(manifest, task, task_state, runtime_root)
+    elif mode == "taskization_commit":
+        values = _taskization_commit_values(manifest, task, task_state, runtime_root)
+    elif mode in {"taskization", "taskization_draft"}:
+        values = _taskization_draft_values(manifest, task, task_state, runtime_root)
     else:
         values = _semantic_replay_values(manifest, task, task_state, runtime_root)
 

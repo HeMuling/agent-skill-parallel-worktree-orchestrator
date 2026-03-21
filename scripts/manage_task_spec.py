@@ -19,7 +19,7 @@ from spec_contract import (
     merge_task_spec,
     next_spec_version,
     plan_review_artifact_path,
-    taskization_artifact_path,
+    taskization_draft_artifact_path,
 )
 
 
@@ -150,7 +150,7 @@ def _reopen(args: argparse.Namespace, *, target_status: str, stage: str) -> dict
             open_questions=_open_questions(args),
         )
     elif stage == "taskization":
-        artifact_path = taskization_artifact_path(runtime_root, args.task_id)
+        artifact_path = taskization_draft_artifact_path(runtime_root, args.task_id)
         artifact = build_taskization_artifact(
             task,
             draft_spec,

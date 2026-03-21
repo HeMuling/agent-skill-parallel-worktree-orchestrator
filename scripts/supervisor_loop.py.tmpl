@@ -142,7 +142,7 @@ def ensure_task_session(manifest: dict, state: dict, task_id: str, mode: str) ->
     elif mode == "semantic_replay":
         session = names["replay_session"]
         cwd = Path(names["replay_worktree"])
-    elif mode in {"resolution", "plan_review", "criteria_alignment", "taskization"}:
+    elif mode in {"resolution", "plan_review", "criteria_alignment", "taskization", "taskization_draft", "taskization_commit"}:
         session = names["resolution_session"]
         cwd = Path(names["worktree"])
     else:
@@ -272,7 +272,15 @@ def _criteria_alignment_report_path(task_id: str) -> Path:
 
 
 def _taskization_report_path(task_id: str) -> Path:
-    return _report_path(task_id, "taskization.json")
+    return _taskization_draft_report_path(task_id)
+
+
+def _taskization_draft_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "taskization_draft.json")
+
+
+def _taskization_commit_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "taskization_commit.json")
 
 
 def _supervisor_apply_report_path(task_id: str) -> Path:
@@ -308,7 +316,15 @@ def _criteria_alignment_artifact_path(task_id: str) -> Path:
 
 
 def _taskization_artifact_path(task_id: str) -> Path:
-    return _report_path(task_id, "taskization.json")
+    return _taskization_draft_artifact_path(task_id)
+
+
+def _taskization_draft_artifact_path(task_id: str) -> Path:
+    return _report_path(task_id, "taskization_draft.json")
+
+
+def _taskization_commit_artifact_path(task_id: str) -> Path:
+    return _report_path(task_id, "taskization_commit.json")
 
 
 def _criteria_packet_path(task_id: str) -> Path:
@@ -636,7 +652,10 @@ def _sync_task_artifacts(manifest: dict, state: dict, task_id: str) -> None:
     def _artifact_payload(explicit: object, fallback: Path) -> dict | None:
         explicit_text = str(explicit or "").strip()
         path = Path(explicit_text) if explicit_text else fallback
-        return _read_json_if_exists(path)
+        payload = _read_json_if_exists(path)
+        if isinstance(payload, dict):
+            payload.setdefault("_path", str(path))
+        return payload
 
     plan_review_artifact = _artifact_payload(task_state.get("last_plan_review_artifact_path"), _plan_review_artifact_path(task_id))
     criteria_alignment_artifact = _artifact_payload(
@@ -644,6 +663,20 @@ def _sync_task_artifacts(manifest: dict, state: dict, task_id: str) -> None:
         _criteria_alignment_artifact_path(task_id),
     )
     taskization_artifact = _artifact_payload(task_state.get("last_taskization_artifact_path"), _taskization_artifact_path(task_id))
+    taskization_draft_artifact = _artifact_payload(
+        task_state.get("last_taskization_draft_artifact_path"),
+        _taskization_draft_artifact_path(task_id),
+    )
+    taskization_commit_artifact = _artifact_payload(
+        task_state.get("last_taskization_commit_artifact_path"),
+        _taskization_commit_artifact_path(task_id),
+    )
+    if not str(task_state.get("last_taskization_artifact_path") or "").strip():
+        taskization_artifact = None
+    if not str(task_state.get("last_taskization_draft_artifact_path") or "").strip():
+        taskization_draft_artifact = None
+    if not str(task_state.get("last_taskization_commit_artifact_path") or "").strip():
+        taskization_commit_artifact = None
     validation_artifact = _artifact_payload(task_state.get("last_validation_report_path"), _validation_report_path(task_id))
     decision_log = _ensure_decision_log(manifest, task_id)
     packet = build_criteria_packet(
@@ -655,6 +688,8 @@ def _sync_task_artifacts(manifest: dict, state: dict, task_id: str) -> None:
         plan_review_artifact=plan_review_artifact if isinstance(plan_review_artifact, dict) else None,
         criteria_alignment_artifact=criteria_alignment_artifact if isinstance(criteria_alignment_artifact, dict) else None,
         taskization_artifact=taskization_artifact if isinstance(taskization_artifact, dict) else None,
+        taskization_draft_artifact=taskization_draft_artifact if isinstance(taskization_draft_artifact, dict) else None,
+        taskization_commit_artifact=taskization_commit_artifact if isinstance(taskization_commit_artifact, dict) else None,
         validation_artifact=validation_artifact if isinstance(validation_artifact, dict) else None,
         decision_log_path=str(decision_log),
     )
@@ -1118,10 +1153,22 @@ def _review_artifact_paths(task_state: dict, *extra_paths: str) -> list[str]:
             task_state.get("last_plan_review_artifact_path"),
             task_state.get("last_criteria_alignment_artifact_path"),
             task_state.get("last_taskization_artifact_path"),
+            task_state.get("last_taskization_draft_artifact_path"),
+            task_state.get("last_taskization_commit_artifact_path"),
             task_state.get("last_validator_report_path"),
             *extra_paths,
         ]
     )
+
+
+def _clear_taskization_state(task_state: dict) -> None:
+    task_state["planning_stage"] = ""
+    task_state["last_taskization_artifact_path"] = ""
+    task_state["last_taskization_report_mtime_ns"] = 0
+    task_state["last_taskization_draft_artifact_path"] = ""
+    task_state["last_taskization_commit_artifact_path"] = ""
+    task_state["last_taskization_draft_report_mtime_ns"] = 0
+    task_state["last_taskization_commit_report_mtime_ns"] = 0
 
 
 def _remaining_blockers(report: dict) -> list[str]:
@@ -1199,33 +1246,32 @@ def _reopen_task_spec(
     task_state["spec_status"] = target_status
     task_state["draft_spec_path"] = str(reopen_result.get("draft_spec_path") or _draft_spec_path(task_id))
     if target_status == "draft":
-        task_state["planning_stage"] = ""
+        _clear_taskization_state(task_state)
         task_state["last_plan_review_artifact_path"] = str(
             reopen_result.get("artifact_path") or _plan_review_artifact_path(task_id)
         )
         task_state["last_plan_review_report_mtime_ns"] = _path_mtime_ns(Path(task_state["last_plan_review_artifact_path"]))
         task_state["last_criteria_alignment_artifact_path"] = ""
-        task_state["last_taskization_artifact_path"] = ""
-        task_state["last_taskization_report_mtime_ns"] = 0
     elif mode == "reopen_taskization":
-        task_state["planning_stage"] = "taskization"
-        task_state["last_taskization_artifact_path"] = str(
-            reopen_result.get("artifact_path") or _taskization_artifact_path(task_id)
+        _clear_taskization_state(task_state)
+        task_state["planning_stage"] = "taskization_draft"
+        task_state["last_taskization_draft_artifact_path"] = str(
+            reopen_result.get("artifact_path") or _taskization_draft_artifact_path(task_id)
         )
-        task_state["last_taskization_report_mtime_ns"] = _path_mtime_ns(
-            Path(task_state["last_taskization_artifact_path"])
+        task_state["last_taskization_artifact_path"] = task_state["last_taskization_draft_artifact_path"]
+        task_state["last_taskization_draft_report_mtime_ns"] = _path_mtime_ns(
+            Path(task_state["last_taskization_draft_artifact_path"])
         )
+        task_state["last_taskization_report_mtime_ns"] = task_state["last_taskization_draft_report_mtime_ns"]
         task_state["spec_invalidated_reason"] = ""
     else:
-        task_state["planning_stage"] = ""
+        _clear_taskization_state(task_state)
         task_state["last_criteria_alignment_artifact_path"] = str(
             reopen_result.get("artifact_path") or _criteria_alignment_artifact_path(task_id)
         )
         task_state["last_criteria_alignment_report_mtime_ns"] = _path_mtime_ns(
             Path(task_state["last_criteria_alignment_artifact_path"])
         )
-        task_state["last_taskization_artifact_path"] = ""
-        task_state["last_taskization_report_mtime_ns"] = 0
         task_state["spec_invalidated_reason"] = ""
     task_state["confirmation_required"] = False
     task_state["confirmation_reason"] = ""
@@ -1942,8 +1988,11 @@ def _dispatch_mode(task_state: dict) -> str | None:
     if spec_status == "alignment_pending":
         if status == "resolution_in_progress":
             return "resolution"
-        if str(task_state.get("planning_stage") or "").strip() == "taskization":
-            return "taskization"
+        planning_stage = str(task_state.get("planning_stage") or "").strip()
+        if planning_stage == "taskization_commit":
+            return "taskization_commit"
+        if planning_stage in {"taskization", "taskization_draft"}:
+            return "taskization_draft"
         return "criteria_alignment"
     if spec_status == "invalidated":
         if status == "resolution_in_progress":
@@ -2257,9 +2306,7 @@ def consume_plan_review_report(manifest: dict, state: dict, task_id: str) -> dic
     task_state["draft_spec_path"] = str(report.get("draft_spec_path") or task_state.get("draft_spec_path") or "")
     task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
     task_state["status"] = "blocked"
-    task_state["planning_stage"] = ""
-    task_state["last_taskization_artifact_path"] = ""
-    task_state["last_taskization_report_mtime_ns"] = 0
+    _clear_taskization_state(task_state)
     action = str(report.get("recommended_action") or "").strip()
     _reset_prompt_state(task_state)
 
@@ -2315,16 +2362,17 @@ def consume_criteria_alignment_report(manifest: dict, state: dict, task_id: str)
     task_state["draft_spec_path"] = str(report.get("draft_spec_path") or task_state.get("draft_spec_path") or "")
     task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
     task_state["status"] = "blocked"
-    task_state["planning_stage"] = ""
-    task_state["last_taskization_artifact_path"] = ""
-    task_state["last_taskization_report_mtime_ns"] = 0
+    _clear_taskization_state(task_state)
     action = str(report.get("recommended_action") or "").strip()
     _reset_prompt_state(task_state)
 
     if action == "advance_to_taskization":
         task_state["spec_status"] = "alignment_pending"
-        task_state["planning_stage"] = "taskization"
-        task_state["last_taskization_report_mtime_ns"] = _path_mtime_ns(_taskization_report_path(task_id))
+        task_state["planning_stage"] = "taskization_draft"
+        task_state["last_taskization_draft_artifact_path"] = ""
+        task_state["last_taskization_commit_artifact_path"] = ""
+        task_state["last_taskization_draft_report_mtime_ns"] = _path_mtime_ns(_taskization_draft_report_path(task_id))
+        task_state["last_taskization_report_mtime_ns"] = task_state["last_taskization_draft_report_mtime_ns"]
         task_state["candidate_actions"] = ["taskize_execution"]
         _append_decision_log(
             manifest,
@@ -2368,43 +2416,55 @@ def consume_criteria_alignment_report(manifest: dict, state: dict, task_id: str)
     }
 
 
-def consume_taskization_report(manifest: dict, state: dict, task_id: str) -> dict:
+def consume_taskization_draft_report(manifest: dict, state: dict, task_id: str) -> dict:
     task_state = state["tasks"][task_id]
-    path = _taskization_report_path(task_id)
+    path = _taskization_draft_report_path(task_id)
     if not path.exists():
         return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
 
     mtime_ns = _path_mtime_ns(path)
-    if mtime_ns <= int(task_state.get("last_taskization_report_mtime_ns") or 0):
+    if mtime_ns <= int(task_state.get("last_taskization_draft_report_mtime_ns") or 0):
         return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
 
     validation = _validate_report(
-        "taskization",
+        "taskization_draft",
         path,
         task_id=task_id,
         spec_version=str(task_state.get("spec_version") or ""),
     )
     if not validation.get("valid"):
-        return _reject_invalid_report(task_state, "taskization", path, validation, status="blocked")
+        return _reject_invalid_report(task_state, "taskization_draft", path, validation, status="blocked")
 
     report = validation["report"]
+    task_state["last_taskization_draft_artifact_path"] = str(path)
     task_state["last_taskization_artifact_path"] = str(path)
+    task_state["last_taskization_draft_report_mtime_ns"] = mtime_ns
     task_state["last_taskization_report_mtime_ns"] = mtime_ns
     task_state["draft_spec_path"] = str(report.get("draft_spec_path") or task_state.get("draft_spec_path") or "")
     task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
     task_state["status"] = "blocked"
-    task_state["planning_stage"] = "taskization"
+    task_state["planning_stage"] = "taskization_draft"
     action = str(report.get("recommended_action") or "").strip()
     _reset_prompt_state(task_state)
 
-    if action == "freeze_spec":
-        freeze_result = freeze_task_spec_from_taskization(manifest, state, task_id, report, str(path))
+    if action == "advance_to_taskization_commit":
+        task_state["planning_stage"] = "taskization_commit"
+        task_state["last_taskization_commit_artifact_path"] = ""
+        task_state["last_taskization_commit_report_mtime_ns"] = _path_mtime_ns(_taskization_commit_report_path(task_id))
+        task_state["candidate_actions"] = ["commit_taskization"]
+        _append_decision_log(
+            manifest,
+            task_id,
+            stage="taskization_draft",
+            action=action,
+            summary=task_state["summary"],
+            artifact_paths=[str(path)],
+        )
         return {
             "task_id": task_id,
             "consumed": True,
             "report_path": str(path),
             "recommended_action": action,
-            "frozen": bool(freeze_result.get("frozen")),
         }
     if action == "reopen_alignment":
         task_state["planning_stage"] = ""
@@ -2420,8 +2480,86 @@ def consume_taskization_report(manifest: dict, state: dict, task_id: str) -> dic
     _append_decision_log(
         manifest,
         task_id,
-        stage="taskization",
-        action=action or "stay_taskization",
+        stage="taskization_draft",
+        action=action or "stay_taskization_draft",
+        summary=task_state["summary"],
+        artifact_paths=[str(path)],
+    )
+    return {
+        "task_id": task_id,
+        "consumed": True,
+        "report_path": str(path),
+        "recommended_action": action,
+    }
+
+
+def consume_taskization_commit_report(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    path = _taskization_commit_report_path(task_id)
+    if not path.exists():
+        return {"task_id": task_id, "consumed": False, "reason": "report_missing", "report_path": str(path)}
+
+    mtime_ns = _path_mtime_ns(path)
+    if mtime_ns <= int(task_state.get("last_taskization_commit_report_mtime_ns") or 0):
+        return {"task_id": task_id, "consumed": False, "reason": "report_already_consumed", "report_path": str(path)}
+
+    validation = _validate_report(
+        "taskization_commit",
+        path,
+        task_id=task_id,
+        spec_version=str(task_state.get("spec_version") or ""),
+    )
+    if not validation.get("valid"):
+        return _reject_invalid_report(task_state, "taskization_commit", path, validation, status="blocked")
+
+    report = validation["report"]
+    task_state["last_taskization_commit_artifact_path"] = str(path)
+    task_state["last_taskization_artifact_path"] = str(path)
+    task_state["last_taskization_commit_report_mtime_ns"] = mtime_ns
+    task_state["last_taskization_report_mtime_ns"] = mtime_ns
+    task_state["draft_spec_path"] = str(report.get("draft_spec_path") or task_state.get("draft_spec_path") or "")
+    task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["status"] = "blocked"
+    task_state["planning_stage"] = "taskization_commit"
+    action = str(report.get("recommended_action") or "").strip()
+    _reset_prompt_state(task_state)
+
+    if action == "freeze_spec":
+        freeze_result = freeze_task_spec_from_taskization(manifest, state, task_id, report, str(path))
+        _append_decision_log(
+            manifest,
+            task_id,
+            stage="taskization_commit",
+            action=action,
+            summary=task_state.get("summary") or str(report.get("summary") or ""),
+            artifact_paths=[str(path)],
+        )
+        return {
+            "task_id": task_id,
+            "consumed": True,
+            "report_path": str(path),
+            "recommended_action": action,
+            "frozen": bool(freeze_result.get("frozen")),
+        }
+    if action == "reopen_alignment":
+        task_state["planning_stage"] = ""
+        task_state["spec_status"] = "alignment_pending"
+        task_state["last_criteria_alignment_report_mtime_ns"] = _path_mtime_ns(_criteria_alignment_report_path(task_id))
+        task_state["candidate_actions"] = ["align_criteria"]
+    elif action == "reopen_taskization_draft":
+        task_state["planning_stage"] = "taskization_draft"
+        task_state["candidate_actions"] = ["taskize_execution"]
+    elif action == "launch_resolution":
+        task_state["candidate_actions"] = ["launch_resolution"]
+        task_state["resolution_scope"] = "spec"
+        queue_resolution(manifest, state, task_id)
+    else:
+        task_state["candidate_actions"] = ["commit_taskization"]
+    _append_decision_log(
+        manifest,
+        task_id,
+        stage="taskization_commit",
+        action=action or "stay_taskization_commit",
         summary=task_state["summary"],
         artifact_paths=[str(path)],
     )
@@ -2885,6 +3023,8 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("last_plan_review_report_mtime_ns", 0)
         task_state.setdefault("last_criteria_alignment_report_mtime_ns", 0)
         task_state.setdefault("last_taskization_report_mtime_ns", 0)
+        task_state.setdefault("last_taskization_draft_report_mtime_ns", 0)
+        task_state.setdefault("last_taskization_commit_report_mtime_ns", 0)
         task_state.setdefault("spec_status", "frozen")
         task_state.setdefault("spec_version", "v0001")
         task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
@@ -2895,6 +3035,8 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("last_plan_review_artifact_path", "")
         task_state.setdefault("last_criteria_alignment_artifact_path", "")
         task_state.setdefault("last_taskization_artifact_path", "")
+        task_state.setdefault("last_taskization_draft_artifact_path", "")
+        task_state.setdefault("last_taskization_commit_artifact_path", "")
         task_state.setdefault("last_criteria_packet_path", str(_criteria_packet_path(task["id"])))
         task_state.setdefault("last_validation_report_path", str(_validation_report_path(task["id"])))
         task_state.setdefault("decision_log_path", str(_decision_log_path(task["id"])))
@@ -2968,8 +3110,11 @@ def heartbeat(manifest: dict, state: dict) -> None:
         if spec_status == "draft":
             consume_plan_review_report(manifest, state, task["id"])
         elif spec_status == "alignment_pending":
-            if str(task_state.get("planning_stage") or "").strip() == "taskization":
-                consume_taskization_report(manifest, state, task["id"])
+            planning_stage = str(task_state.get("planning_stage") or "").strip()
+            if planning_stage == "taskization_commit":
+                consume_taskization_commit_report(manifest, state, task["id"])
+            elif planning_stage in {"taskization", "taskization_draft"}:
+                consume_taskization_draft_report(manifest, state, task["id"])
             else:
                 consume_criteria_alignment_report(manifest, state, task["id"])
         elif spec_status not in {"invalidated"}:

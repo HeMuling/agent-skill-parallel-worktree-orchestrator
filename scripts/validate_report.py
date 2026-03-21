@@ -18,6 +18,8 @@ VALID_KINDS = {
     "plan_review",
     "criteria_alignment",
     "taskization",
+    "taskization_draft",
+    "taskization_commit",
     "supervisor",
 }
 VALIDATOR_OUTCOMES = {"passed", "inconclusive", "review_failed", "invalidated"}
@@ -27,7 +29,19 @@ REPLAY_STATUSES = {"ready_to_retry", "failed"}
 RESOLUTION_SCOPES = {"execution", "spec"}
 PLAN_REVIEW_ACTIONS = {"advance_to_alignment", "stay_draft", "launch_resolution"}
 CRITERIA_ALIGNMENT_ACTIONS = {"advance_to_taskization", "stay_alignment", "reopen_draft", "launch_resolution"}
-TASKIZATION_ACTIONS = {"freeze_spec", "stay_taskization", "reopen_alignment", "launch_resolution"}
+TASKIZATION_DRAFT_ACTIONS = {
+    "advance_to_taskization_commit",
+    "stay_taskization_draft",
+    "reopen_alignment",
+    "launch_resolution",
+}
+TASKIZATION_COMMIT_ACTIONS = {
+    "freeze_spec",
+    "stay_taskization_commit",
+    "reopen_alignment",
+    "reopen_taskization_draft",
+    "launch_resolution",
+}
 SUPERVISOR_UPDATE_OPERATIONS = {"append_markdown", "replace_text"}
 
 
@@ -364,20 +378,31 @@ def _validate_criteria_alignment(report: dict, args: argparse.Namespace, errors:
         warnings.append("advance_to_taskization criteria alignment should usually leave no open_questions")
 
 
-def _validate_taskization(report: dict, args: argparse.Namespace, errors: list[str], warnings: list[str]) -> None:
+def _validate_taskization(
+    report: dict,
+    args: argparse.Namespace,
+    errors: list[str],
+    warnings: list[str],
+    *,
+    expected_kinds: set[str],
+    actions: set[str],
+) -> None:
     report_kind = _require_string(report, "report_kind", errors)
-    _match_expected(report_kind, "taskization", "report_kind", errors)
+    if report_kind and report_kind not in expected_kinds:
+        errors.append(f"report_kind must be one of {sorted(expected_kinds)}")
     _match_expected(_require_string(report, "task_id", errors), args.task_id, "task_id", errors)
     _match_expected(_require_string(report, "spec_version", errors), args.spec_version, "spec_version", errors)
     _require_string(report, "draft_spec_path", errors)
     _require_string(report, "summary", errors)
     action = _require_string(report, "recommended_action", errors)
-    if action and action not in TASKIZATION_ACTIONS:
-        errors.append(f"recommended_action must be one of {sorted(TASKIZATION_ACTIONS)}")
+    if action and action not in actions:
+        errors.append(f"recommended_action must be one of {sorted(actions)}")
     _require_string_list(report, "taskization_decisions", errors)
     _require_string_list(report, "open_questions", errors)
     if action == "freeze_spec" and report.get("open_questions") not in ([], None):
-        warnings.append("freeze_spec taskization should usually leave no open_questions")
+        warnings.append("freeze_spec taskization commit should usually leave no open_questions")
+    if action == "advance_to_taskization_commit" and report.get("open_questions") not in ([], None):
+        warnings.append("advance_to_taskization_commit should usually leave no open_questions")
 
 
 def _validate(kind: str, report: dict, args: argparse.Namespace) -> tuple[list[str], list[str]]:
@@ -400,7 +425,32 @@ def _validate(kind: str, report: dict, args: argparse.Namespace) -> tuple[list[s
     elif kind == "criteria_alignment":
         _validate_criteria_alignment(report, args, errors, warnings)
     elif kind == "taskization":
-        _validate_taskization(report, args, errors, warnings)
+        _validate_taskization(
+            report,
+            args,
+            errors,
+            warnings,
+            expected_kinds={"taskization", "taskization_draft", "taskization_commit"},
+            actions=TASKIZATION_DRAFT_ACTIONS | TASKIZATION_COMMIT_ACTIONS,
+        )
+    elif kind == "taskization_draft":
+        _validate_taskization(
+            report,
+            args,
+            errors,
+            warnings,
+            expected_kinds={"taskization_draft"},
+            actions=TASKIZATION_DRAFT_ACTIONS,
+        )
+    elif kind == "taskization_commit":
+        _validate_taskization(
+            report,
+            args,
+            errors,
+            warnings,
+            expected_kinds={"taskization_commit"},
+            actions=TASKIZATION_COMMIT_ACTIONS,
+        )
     elif kind == "supervisor":
         _validate_supervisor(report, args, errors, warnings)
     else:

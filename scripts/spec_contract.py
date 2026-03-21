@@ -272,7 +272,15 @@ def criteria_alignment_artifact_path(runtime_root: Path, task_id: str) -> Path:
 
 
 def taskization_artifact_path(runtime_root: Path, task_id: str) -> Path:
-    return runtime_root / "reports" / task_id / "taskization.json"
+    return taskization_draft_artifact_path(runtime_root, task_id)
+
+
+def taskization_draft_artifact_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / "taskization_draft.json"
+
+
+def taskization_commit_artifact_path(runtime_root: Path, task_id: str) -> Path:
+    return runtime_root / "reports" / task_id / "taskization_commit.json"
 
 
 def criteria_packet_path(runtime_root: Path, task_id: str) -> Path:
@@ -297,18 +305,34 @@ def build_criteria_packet(
     plan_review_artifact: dict | None = None,
     criteria_alignment_artifact: dict | None = None,
     taskization_artifact: dict | None = None,
+    taskization_draft_artifact: dict | None = None,
+    taskization_commit_artifact: dict | None = None,
     validation_artifact: dict | None = None,
     decision_log_path: str = "",
 ) -> dict:
     plan_review_artifact = plan_review_artifact or {}
     criteria_alignment_artifact = criteria_alignment_artifact or {}
     taskization_artifact = taskization_artifact or {}
+    taskization_draft_artifact = taskization_draft_artifact or {}
+    taskization_commit_artifact = taskization_commit_artifact or {}
     validation_artifact = validation_artifact or {}
+
+    artifact_kind = str(taskization_artifact.get("artifact_kind") or "").strip()
+    if not taskization_draft_artifact and artifact_kind in {"taskization", "taskization_draft"}:
+        taskization_draft_artifact = taskization_artifact
+    if not taskization_commit_artifact and artifact_kind == "taskization_commit":
+        taskization_commit_artifact = taskization_artifact
+    latest_taskization_artifact = taskization_commit_artifact or taskization_draft_artifact or taskization_artifact
+    latest_taskization_stage = str(
+        latest_taskization_artifact.get("artifact_kind") or latest_taskization_artifact.get("report_kind") or ""
+    ).strip()
 
     open_questions = _dedupe_strings(
         [
             *(plan_review_artifact.get("open_questions") or []),
             *(criteria_alignment_artifact.get("open_questions") or []),
+            *(taskization_draft_artifact.get("open_questions") or []),
+            *(taskization_commit_artifact.get("open_questions") or []),
             *(taskization_artifact.get("open_questions") or []),
         ]
     )
@@ -316,6 +340,8 @@ def build_criteria_packet(
         [
             plan_review_artifact.get("_path") or plan_review_artifact.get("artifact_path") or "",
             criteria_alignment_artifact.get("_path") or criteria_alignment_artifact.get("artifact_path") or "",
+            taskization_draft_artifact.get("_path") or taskization_draft_artifact.get("artifact_path") or "",
+            taskization_commit_artifact.get("_path") or taskization_commit_artifact.get("artifact_path") or "",
             taskization_artifact.get("_path") or taskization_artifact.get("artifact_path") or "",
             validation_artifact.get("report_path") or validation_artifact.get("_path") or "",
         ]
@@ -354,8 +380,25 @@ def build_criteria_packet(
         "plan_review_findings": _string_list(plan_review_artifact.get("findings")),
         "criteria_alignment_summary": str(criteria_alignment_artifact.get("summary") or "").strip(),
         "criteria_alignment_decisions": _string_list(criteria_alignment_artifact.get("decisions")),
-        "taskization_summary": str(taskization_artifact.get("summary") or "").strip(),
-        "taskization_decisions": _string_list(taskization_artifact.get("taskization_decisions")),
+        "taskization_stage": latest_taskization_stage,
+        "taskization_summary": str(latest_taskization_artifact.get("summary") or "").strip(),
+        "taskization_decisions": _string_list(latest_taskization_artifact.get("taskization_decisions")),
+        "taskization_draft": {
+            "artifact_path": str(
+                taskization_draft_artifact.get("_path") or taskization_draft_artifact.get("artifact_path") or ""
+            ).strip(),
+            "summary": str(taskization_draft_artifact.get("summary") or "").strip(),
+            "taskization_decisions": _string_list(taskization_draft_artifact.get("taskization_decisions")),
+            "open_questions": _string_list(taskization_draft_artifact.get("open_questions")),
+        },
+        "taskization_commit": {
+            "artifact_path": str(
+                taskization_commit_artifact.get("_path") or taskization_commit_artifact.get("artifact_path") or ""
+            ).strip(),
+            "summary": str(taskization_commit_artifact.get("summary") or "").strip(),
+            "taskization_decisions": _string_list(taskization_commit_artifact.get("taskization_decisions")),
+            "open_questions": _string_list(taskization_commit_artifact.get("open_questions")),
+        },
         "open_questions": open_questions,
         "validation": {
             "report_path": str(validation_artifact.get("report_path") or "").strip(),
@@ -471,7 +514,7 @@ def build_taskization_artifact(
     open_questions: list[str] | None = None,
 ) -> dict:
     return {
-        "artifact_kind": "taskization",
+        "artifact_kind": "taskization_draft",
         "task_id": str(task["id"]),
         "title": str(task.get("title") or draft_spec.get("title") or ""),
         "base_spec_version": _normalize_spec_version(base_spec_version),
@@ -483,6 +526,36 @@ def build_taskization_artifact(
             for item in draft_spec.get("ralph_tasks", [])
             if isinstance(item, dict) and str(item.get("id") or "").strip()
         ],
+        "taskization_decisions": [],
+        "open_questions": _dedupe_strings(open_questions or []),
+        "generated_at": _utc_now(),
+    }
+
+
+def build_taskization_commit_artifact(
+    task: dict,
+    draft_spec: dict,
+    draft_path: Path,
+    *,
+    base_spec_version: str,
+    summary: str,
+    source_artifact_paths: list[str] | None = None,
+    open_questions: list[str] | None = None,
+) -> dict:
+    return {
+        "artifact_kind": "taskization_commit",
+        "task_id": str(task["id"]),
+        "title": str(task.get("title") or draft_spec.get("title") or ""),
+        "base_spec_version": _normalize_spec_version(base_spec_version),
+        "draft_spec_path": str(draft_path),
+        "summary": str(summary or "").strip(),
+        "source_artifact_paths": _dedupe_strings(source_artifact_paths or []),
+        "ralph_task_ids": [
+            str(item.get("id")).strip()
+            for item in draft_spec.get("ralph_tasks", [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ],
+        "taskization_decisions": [],
         "open_questions": _dedupe_strings(open_questions or []),
         "generated_at": _utc_now(),
     }

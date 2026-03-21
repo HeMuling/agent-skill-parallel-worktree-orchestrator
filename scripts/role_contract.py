@@ -15,6 +15,8 @@ DEFAULT_FUNCTIONAL_ROLE_BY_MODE = {
     "plan_review": "plan-reviewer",
     "criteria_alignment": "criteria-designer",
     "taskization": "taskizer",
+    "taskization_draft": "taskizer",
+    "taskization_commit": "taskizer",
     "worker": "worker",
     "validator": "validator",
     "repair": "integrator",
@@ -116,12 +118,19 @@ def stage_role_profile(mode: str, task_spec: dict) -> dict[str, object]:
             "expected_artifact": "criteria_alignment.json",
             "escalation_rule": "Escalate when criteria cannot be aligned without changing risk, scope, or assumptions.",
         }
-    if mode == "taskization":
+    if mode in {"taskization", "taskization_draft"}:
         return {
             "functional_role": "taskizer",
             "supporting_roles": ["dependency mapper", "execution planner"],
-            "expected_artifact": "taskization.json",
-            "escalation_rule": "Escalate when taskization reveals a different Ralph-task boundary or dependency graph.",
+            "expected_artifact": "taskization_draft.json",
+            "escalation_rule": "Escalate when draft taskization reveals a different Ralph-task boundary or dependency graph.",
+        }
+    if mode == "taskization_commit":
+        return {
+            "functional_role": "taskizer",
+            "supporting_roles": ["dependency mapper", "execution planner"],
+            "expected_artifact": "taskization_commit.json",
+            "escalation_rule": "Escalate when committing taskization still implies criteria or boundary changes.",
         }
     if mode == "validator":
         support: list[str] = []
