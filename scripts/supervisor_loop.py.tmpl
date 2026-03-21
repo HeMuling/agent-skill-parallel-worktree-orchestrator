@@ -118,6 +118,9 @@ def ensure_supervisor_session(manifest: dict, state: dict) -> dict:
 
 
 def ensure_task_session(manifest: dict, state: dict, task_id: str, mode: str) -> dict:
+    workspace_result = ensure_task_workspace(manifest, state, task_id, mode)
+    if not workspace_result.get("ready"):
+        return workspace_result
     task_state = state["tasks"][task_id]
     names = _task_names(manifest, task_id, task_state)
     if mode == "repair":
@@ -251,6 +254,10 @@ def _supervisor_apply_report_path(task_id: str) -> Path:
     return _report_path(task_id, "supervisor_updates.apply.json")
 
 
+def _merge_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "merge.json")
+
+
 def _path_mtime_ns(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -331,6 +338,101 @@ def _git_lines(args: list[str]) -> list[str]:
 
 def _ref_exists(ref: str) -> bool:
     return _git(["rev-parse", "--verify", ref]).returncode == 0
+
+
+def _head_branch() -> str:
+    result = _git(["rev-parse", "--abbrev-ref", "HEAD"])
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def _git_worktrees() -> list[dict]:
+    result = _git(["worktree", "list", "--porcelain"])
+    if result.returncode != 0:
+        return []
+    items: list[dict] = []
+    current: dict = {}
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current:
+                items.append(current)
+                current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value.strip()
+    if current:
+        items.append(current)
+    return items
+
+
+def _ensure_worktree_checkout(branch: str, path: Path, base_branch: str) -> dict:
+    desired_path = path.resolve()
+    branch_ref = f"refs/heads/{branch}"
+    existing_by_branch = None
+    existing_by_path = None
+    for item in _git_worktrees():
+        worktree_path = Path(str(item.get("worktree") or "")).resolve()
+        if str(item.get("branch") or "").strip() == branch_ref:
+            existing_by_branch = {**item, "resolved_worktree": str(worktree_path)}
+        if worktree_path == desired_path:
+            existing_by_path = {**item, "resolved_worktree": str(worktree_path)}
+
+    if existing_by_branch:
+        return {
+            "ready": True,
+            "created": False,
+            "branch": branch,
+            "worktree": str(existing_by_branch["resolved_worktree"]),
+        }
+
+    if existing_by_path and str(existing_by_path.get("branch") or "").strip() != branch_ref:
+        return {
+            "ready": False,
+            "action": "workspace_path_in_use",
+            "summary": f"Cannot provision {desired_path} because it is already bound to {existing_by_path.get('branch') or 'unknown'}",
+        }
+
+    if desired_path.exists():
+        if (desired_path / ".git").exists():
+            return {
+                "ready": True,
+                "created": False,
+                "branch": branch,
+                "worktree": str(desired_path),
+            }
+        if desired_path.is_dir() and not any(desired_path.iterdir()):
+            desired_path.rmdir()
+        else:
+            return {
+                "ready": False,
+                "action": "workspace_path_not_empty",
+                "summary": f"Cannot provision {desired_path} because the path already exists and is not an empty worktree",
+            }
+
+    if _ref_exists(branch):
+        result = _git(["worktree", "add", str(desired_path), branch])
+    else:
+        if not _ref_exists(base_branch):
+            return {
+                "ready": False,
+                "action": "missing_base_branch_ref",
+                "summary": f"Cannot provision branch {branch!r} because base branch {base_branch!r} does not exist",
+            }
+        result = _git(["worktree", "add", "-b", branch, str(desired_path), base_branch])
+    if result.returncode != 0:
+        return {
+            "ready": False,
+            "action": "workspace_provision_failed",
+            "summary": result.stderr.strip() or result.stdout.strip() or f"Failed to provision worktree for {branch}",
+        }
+    return {
+        "ready": True,
+        "created": True,
+        "branch": branch,
+        "worktree": str(desired_path),
+    }
 
 
 def _read_json_if_exists(path: Path) -> dict | None:
@@ -424,6 +526,40 @@ def _recommended_route(manifest: dict, task_state: dict, validator_report: dict)
             validator_path.unlink(missing_ok=True)
     finally:
         task_state_path.unlink(missing_ok=True)
+
+
+def ensure_task_workspace(manifest: dict, state: dict, task_id: str, mode: str) -> dict:
+    task_state = state["tasks"][task_id]
+    names = _task_names(manifest, task_id, task_state)
+    if mode == "repair":
+        branch_field = "repair_branch"
+        worktree_field = "repair_worktree"
+        branch = str(task_state.get(branch_field) or names["repair_branch"]).strip()
+        path = Path(str(task_state.get(worktree_field) or names["repair_worktree"]))
+    elif mode == "semantic_replay":
+        branch_field = "replay_branch"
+        worktree_field = "replay_worktree"
+        branch = str(task_state.get(branch_field) or names["replay_branch"]).strip()
+        path = Path(str(task_state.get(worktree_field) or names["replay_worktree"]))
+    else:
+        branch_field = "branch"
+        worktree_field = "worktree"
+        branch = str(task_state.get(branch_field) or names["branch"]).strip()
+        path = Path(str(task_state.get(worktree_field) or names["worktree"]))
+
+    result = _ensure_worktree_checkout(branch, path, str(manifest.get("base_branch") or "").strip())
+    if result.get("ready"):
+        task_state[branch_field] = branch
+        task_state[worktree_field] = str(result.get("worktree") or path)
+        if worktree_field == "worktree":
+            task_state["allowed_write_roots"] = [task_state[worktree_field]]
+        return result
+
+    task_state["status"] = "blocked"
+    task_state["summary"] = str(result.get("summary") or task_state.get("summary") or "").strip()
+    action = str(result.get("action") or "workspace_provision_failed").strip()
+    task_state["candidate_actions"] = [action]
+    return result
 
 
 def consume_worker_report(manifest: dict, state: dict, task_id: str) -> dict:
@@ -754,7 +890,7 @@ def _dispatch_mode(task_state: dict) -> str | None:
     if bool(task_state.get("validator_pending")):
         return "validator"
     status = str(task_state.get("status") or "").strip()
-    if status in {"running", "failed", "pending"}:
+    if status in {"running", "failed"}:
         return "worker"
     if status == "blocked":
         if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET and task_state.get("resolution_case_id"):
@@ -886,8 +1022,26 @@ def queue_resolution(manifest: dict, state: dict, task_id: str) -> dict:
             "attempt_count": attempts,
         }
 
+    workspace_result = ensure_task_workspace(manifest, state, task_id, "resolution")
+    if not workspace_result.get("ready"):
+        return {
+            "task_id": task_id,
+            "queued": False,
+            "blocked": True,
+            "reason": str(workspace_result.get("action") or "workspace_provision_failed"),
+            "case_id": task_state.get("resolution_case_id"),
+        }
+
     prompt_info = render_task_prompt(state, task_id, "resolution")
-    ensure_task_session(manifest, state, task_id, "resolution")
+    session_result = ensure_task_session(manifest, state, task_id, "resolution")
+    if not session_result.get("exists") and not session_result.get("created"):
+        return {
+            "task_id": task_id,
+            "queued": False,
+            "blocked": True,
+            "reason": str(session_result.get("action") or "session_launch_failed"),
+            "case_id": task_state.get("resolution_case_id"),
+        }
     push_prompt(str(task_state["resolution_session"]), prompt_info["output"])
     _record_current_prompt(task_state, prompt_info)
     _record_prompt_dispatch(task_state, prompt_info)
@@ -1080,6 +1234,30 @@ def _shared_conflict_class(conflicts: list[dict]) -> str:
     return highest
 
 
+def _classify_conflicted_paths(manifest: dict, paths: list[str]) -> dict:
+    if not paths:
+        return {
+            "overall_action": "manual_review",
+            "conflicts": [],
+        }
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".paths", delete=False) as handle:
+        handle.write("\n".join(paths) + "\n")
+        conflicts_path = Path(handle.name)
+    try:
+        return _run_json(
+            [
+                "python3",
+                str(SCRIPTS_DIR / "classify_merge_conflicts.py"),
+                "--manifest",
+                str(MANIFEST_PATH),
+                "--paths-file",
+                str(conflicts_path),
+            ]
+        )
+    finally:
+        conflicts_path.unlink(missing_ok=True)
+
+
 def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
     task_state = state["tasks"][task_id]
     branch = str(task_state.get("branch") or "").strip()
@@ -1148,23 +1326,7 @@ def _merge_preflight(manifest: dict, state: dict, task_id: str) -> dict:
             "merge_base": merge_base,
         }
 
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".paths", delete=False) as handle:
-        handle.write("\n".join(conflicted_paths) + "\n")
-        conflicts_path = Path(handle.name)
-    try:
-        classification = _run_json(
-            [
-                "python3",
-                str(SCRIPTS_DIR / "classify_merge_conflicts.py"),
-                "--manifest",
-                str(MANIFEST_PATH),
-                "--paths-file",
-                str(conflicts_path),
-            ]
-        )
-    finally:
-        conflicts_path.unlink(missing_ok=True)
-
+    classification = _classify_conflicted_paths(manifest, conflicted_paths)
     overall_action = str(classification.get("overall_action") or "").strip() or "manual_review"
     shared_conflict_class = _shared_conflict_class(classification.get("conflicts") or [])
     summary_by_action = {
@@ -1229,6 +1391,98 @@ def _request_task_supervisor_decision(
             conflict_summary_path.unlink(missing_ok=True)
     finally:
         candidate_actions_path.unlink(missing_ok=True)
+
+
+def _record_merge_report(task_id: str, payload: dict) -> str:
+    path = _merge_report_path(task_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def _execute_merge(manifest: dict, state: dict, task_id: str) -> dict:
+    task_state = state["tasks"][task_id]
+    branch = str(task_state.get("branch") or "").strip()
+    base_branch = str(manifest.get("base_branch") or "").strip()
+    current_branch = _head_branch()
+    if not base_branch:
+        result = {
+            "task_id": task_id,
+            "status": "blocked",
+            "action": "missing_base_branch",
+            "summary": "Cannot merge because manifest.base_branch is missing",
+        }
+        result["report_path"] = _record_merge_report(task_id, result)
+        return result
+    if current_branch != base_branch:
+        result = {
+            "task_id": task_id,
+            "status": "blocked",
+            "action": "require_base_branch_checkout",
+            "summary": f"Cannot merge because integration HEAD is {current_branch or 'detached'}, expected {base_branch}",
+            "current_branch": current_branch,
+            "base_branch": base_branch,
+        }
+        result["report_path"] = _record_merge_report(task_id, result)
+        return result
+    if not branch or not _ref_exists(branch):
+        result = {
+            "task_id": task_id,
+            "status": "blocked",
+            "action": "missing_task_branch",
+            "summary": f"Cannot merge because branch {branch or '<empty>'!r} does not exist",
+            "base_branch": base_branch,
+        }
+        result["report_path"] = _record_merge_report(task_id, result)
+        return result
+
+    before_head = _git(["rev-parse", "--short", "HEAD"]).stdout.strip()
+    merge_result = _git(["merge", "--no-ff", "--no-edit", branch])
+    if merge_result.returncode == 0:
+        after_head = _git(["rev-parse", "--short", "HEAD"]).stdout.strip()
+        changed = before_head != after_head
+        summary = (
+            f"Merged {branch} into {base_branch}"
+            if changed
+            else f"Branch {branch} was already integrated into {base_branch}"
+        )
+        result = {
+            "task_id": task_id,
+            "status": "merged",
+            "action": "normal_merge",
+            "summary": summary,
+            "base_branch": base_branch,
+            "branch": branch,
+            "merge_commit": after_head or before_head,
+            "stdout": merge_result.stdout.strip(),
+            "stderr": merge_result.stderr.strip(),
+            "changed": changed,
+        }
+        result["report_path"] = _record_merge_report(task_id, result)
+        return result
+
+    conflicted_paths = _git_lines(["diff", "--name-only", "--diff-filter=U"])
+    classification = _classify_conflicted_paths(manifest, conflicted_paths) if conflicted_paths else {}
+    abort_result = _git(["merge", "--abort"])
+    overall_action = str(classification.get("overall_action") or "").strip() or "manual_review"
+    if overall_action == "normal_merge":
+        overall_action = "manual_review" if _allow_manual_review(manifest) else "launch_resolution"
+    result = {
+        "task_id": task_id,
+        "status": "conflicted",
+        "action": overall_action,
+        "summary": f"Git merge of {branch} into {base_branch} conflicted",
+        "base_branch": base_branch,
+        "branch": branch,
+        "conflicted_paths": conflicted_paths,
+        "conflicts": classification.get("conflicts") or [],
+        "shared_conflict_class": _shared_conflict_class(classification.get("conflicts") or []),
+        "stdout": merge_result.stdout.strip(),
+        "stderr": merge_result.stderr.strip(),
+        "merge_abort_succeeded": abort_result.returncode == 0,
+    }
+    result["report_path"] = _record_merge_report(task_id, result)
+    return result
 
 
 def apply_supervisor_updates(manifest: dict, state: dict) -> None:
@@ -1343,6 +1597,8 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("supervisor_updates_pending", [])
         task_state.setdefault("last_supervisor_apply_path", "")
         task_state.setdefault("last_supervisor_apply_commit", "")
+        task_state.setdefault("last_merge_report_path", "")
+        task_state.setdefault("merge_commit", "")
         task_state.setdefault("ralph_commits", {})
         task_state.setdefault("parent_ready_to_merge", False)
         task_state.setdefault("merged_at", "")
@@ -1397,8 +1653,40 @@ def route_merges(manifest: dict, state: dict) -> None:
             task_state["candidate_actions"] = [action] if action else []
             task_state["summary"] = str(preflight.get("summary") or task_state.get("summary") or "").strip()
             if action == "normal_merge":
-                task_state["status"] = "merged"
-                task_state["merged_at"] = _utc_now()
+                merge_result = _execute_merge(manifest, state, task["id"])
+                task_state["last_merge_report_path"] = str(merge_result.get("report_path") or "")
+                if str(merge_result.get("merge_commit") or "").strip():
+                    task_state["merge_commit"] = str(merge_result["merge_commit"]).strip()
+                task_state["summary"] = str(merge_result.get("summary") or task_state.get("summary") or "").strip()
+                action = str(merge_result.get("action") or action).strip()
+                task_state["candidate_actions"] = [action] if action else []
+                task_state["conflicted_paths"] = merge_result.get("conflicted_paths") or task_state.get("conflicted_paths") or []
+                task_state["shared_conflict_class"] = str(
+                    merge_result.get("shared_conflict_class") or task_state.get("shared_conflict_class") or ""
+                )
+                status_result = str(merge_result.get("status") or "").strip()
+                if status_result == "merged":
+                    task_state["status"] = "merged"
+                    task_state["merged_at"] = _utc_now()
+                elif action == "semantic_replay":
+                    task_state["status"] = "semantic_replay_required"
+                elif action == "launch_resolution":
+                    queue_resolution(manifest, state, task["id"])
+                else:
+                    task_state["status"] = "blocked"
+                    _request_task_supervisor_decision(
+                        state,
+                        task_id=task["id"],
+                        kind="merge-execution",
+                        candidate_actions=task_state["candidate_actions"],
+                        conflict_summary={
+                            "base_branch": manifest.get("base_branch"),
+                            "merge_report_path": task_state.get("last_merge_report_path"),
+                            "shared_conflict_class": task_state.get("shared_conflict_class"),
+                            "conflicted_paths": task_state.get("conflicted_paths") or [],
+                            "merge_commit": task_state.get("merge_commit") or "",
+                        },
+                    )
             elif action == "semantic_replay":
                 task_state["status"] = "semantic_replay_required"
             elif action == "launch_resolution":
@@ -1442,12 +1730,17 @@ def render_prompts(manifest: dict, state: dict) -> None:
         mode = _dispatch_mode(task_state)
         if mode is None:
             continue
+        workspace_result = ensure_task_workspace(manifest, state, task["id"], mode)
+        if not workspace_result.get("ready"):
+            continue
         prompt_info = render_task_prompt(state, task["id"], mode)
         task_state = state.get("tasks", {}).get(task["id"], {})
         _record_current_prompt(task_state, prompt_info)
         if not _should_dispatch_prompt(task_state, prompt_info):
             continue
-        ensure_task_session(manifest, state, task["id"], mode)
+        session_result = ensure_task_session(manifest, state, task["id"], mode)
+        if not session_result.get("exists") and not session_result.get("created"):
+            continue
         push_prompt(_session_for_mode(task_state, mode), prompt_info["output"])
         _record_prompt_dispatch(task_state, prompt_info)
 

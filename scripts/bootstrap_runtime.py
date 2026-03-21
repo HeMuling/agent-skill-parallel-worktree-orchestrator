@@ -153,6 +153,8 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "supervisor_updates_pending": [],
         "last_supervisor_apply_path": "",
         "last_supervisor_apply_commit": "",
+        "last_merge_report_path": "",
+        "merge_commit": "",
         "ralph_commits": {},
         "parent_ready_to_merge": False,
         "merged_at": "",
