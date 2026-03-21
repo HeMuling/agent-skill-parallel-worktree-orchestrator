@@ -69,6 +69,8 @@ def main() -> None:
             {
                 "task_id": args.task_id,
                 "freeze_artifact_path": str(freeze_path),
+                "confirmation_request_json_path": str(task_state.get("last_confirmation_request_json_path") or ""),
+                "confirmation_request_md_path": str(task_state.get("last_confirmation_request_md_path") or ""),
                 "confirmed_at": confirmed_at,
                 "confirmation_source": freeze_artifact["confirmation_source"],
                 "confirmation_note": freeze_artifact["confirmation_note"],

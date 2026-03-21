@@ -577,6 +577,43 @@ def _confirmation_gate_summary(task_state: dict) -> str:
     return "Frozen spec awaits user confirmation"
 
 
+def _refresh_confirmation_request(manifest: dict, state: dict, task_id: str) -> None:
+    task_state = state["tasks"][task_id]
+    if str(task_state.get("spec_status") or "").strip() != "frozen":
+        return
+    if not bool(task_state.get("confirmation_required")):
+        return
+    save_state(state)
+    try:
+        result = _run_json(
+            [
+                "python3",
+                str(SCRIPTS_DIR / "render_confirmation_request.py"),
+                "--manifest",
+                str(MANIFEST_PATH),
+                "--state",
+                str(STATE_PATH),
+                "--task-id",
+                task_id,
+            ]
+        )
+    except subprocess.CalledProcessError as exc:
+        task_state["status"] = "blocked"
+        task_state["summary"] = exc.stderr.strip() or exc.stdout.strip() or "Failed to render confirmation request"
+        task_state["candidate_actions"] = ["render_confirmation_request"]
+        return
+
+    task_state["last_confirmation_request_json_path"] = str(
+        result.get("json_path") or task_state.get("last_confirmation_request_json_path") or ""
+    )
+    task_state["last_confirmation_request_md_path"] = str(
+        result.get("md_path") or task_state.get("last_confirmation_request_md_path") or ""
+    )
+    task_state["last_confirmation_request_fingerprint"] = str(
+        result.get("fingerprint") or task_state.get("last_confirmation_request_fingerprint") or ""
+    )
+
+
 def _enforce_confirmation_gate(manifest: dict, state: dict, task_id: str) -> None:
     task = _task_manifest(manifest, task_id)
     task_state = state["tasks"][task_id]
@@ -2317,6 +2354,9 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("confirmation_reason", "initial_frozen_spec")
         task_state.setdefault("last_confirmation_at", "")
         task_state.setdefault("last_confirmation_note", "")
+        task_state.setdefault("last_confirmation_request_json_path", "")
+        task_state.setdefault("last_confirmation_request_md_path", "")
+        task_state.setdefault("last_confirmation_request_fingerprint", "")
         task_state.setdefault("spec_invalidated_reason", "")
         task_state.setdefault("resolution_scope", "execution")
         task_state.setdefault("last_validator_report_path", "")
@@ -2352,6 +2392,7 @@ def heartbeat(manifest: dict, state: dict) -> None:
     for task in manifest.get("tasks", []):
         _sync_spec_confirmation_state(manifest, state, task["id"])
         _refresh_task_status_from_dependencies(manifest, state, task["id"])
+        _refresh_confirmation_request(manifest, state, task["id"])
         _enforce_confirmation_gate(manifest, state, task["id"])
         task_state = state["tasks"][task["id"]]
         if bool(task_state.get("confirmation_required")):
@@ -2432,6 +2473,7 @@ def heartbeat(manifest: dict, state: dict) -> None:
             else:
                 task_state["status"] = "blocked"
         _sync_spec_confirmation_state(manifest, state, task["id"])
+        _refresh_confirmation_request(manifest, state, task["id"])
         _enforce_confirmation_gate(manifest, state, task["id"])
 
 

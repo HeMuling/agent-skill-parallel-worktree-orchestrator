@@ -84,6 +84,8 @@ def _task_spec_summary(manifest: dict, task: dict | None, task_state: dict, runt
         f"plan_review_artifact: {task_state.get('last_plan_review_artifact_path') or 'none'}",
         f"criteria_alignment_artifact: {task_state.get('last_criteria_alignment_artifact_path') or 'none'}",
         f"spec_user_confirmed: {bool(task_state.get('spec_user_confirmed', False))}",
+        f"confirmation_request_json: {task_state.get('last_confirmation_request_json_path') or 'none'}",
+        f"confirmation_request_md: {task_state.get('last_confirmation_request_md_path') or 'none'}",
         f"spec_invalidated_reason: {task_state.get('spec_invalidated_reason') or 'none'}",
         f"risk_level: {risk.get('risk_level') or 'unknown'}",
         f"tripwire_sensitive: {bool(risk.get('tripwire_sensitive'))}",

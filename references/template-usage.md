@@ -118,6 +118,10 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
   - `plan_review` for `spec_status=draft`
   - `criteria_alignment` for `spec_status=alignment_pending`
   - these reuse the resolution session lane, but they are distinct prompt/report modes.
+- When `confirmation_required=true`, supervisor heartbeat materializes:
+  - `.orchestrator/reports/<task-id>/confirmation_request.json`
+  - `.orchestrator/prompts/<task-id>/confirmation_request.md`
+  - both point at the current frozen spec, freeze artifact, confirmation reason, and the repo-local `confirm_task_spec.py` command.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
 - `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.
