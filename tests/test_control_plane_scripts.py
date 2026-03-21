@@ -1,0 +1,303 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+
+def write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def run_script(script_name: str, *args: object) -> dict:
+    command = [sys.executable, str(SCRIPTS_DIR / script_name), *[str(arg) for arg in args]]
+    result = subprocess.run(
+        command,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"{script_name} failed with exit code {result.returncode}: {result.stderr}")
+    return json.loads(result.stdout)
+
+
+class RouteRepairScriptTests(unittest.TestCase):
+    def test_invalidated_structural_failure_launches_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            task_state = tmp / "task-state.json"
+            validator_report = tmp / "validator-report.json"
+
+            write_json(manifest, {"merge_policy": {"task_commit_policy": "one_commit_per_ralph_task"}})
+            write_json(task_state, {"status": "blocked", "resolution_scope": "execution"})
+            write_json(validator_report, {"outcome": "invalidated", "failure_scope": "structural"})
+
+            result = run_script(
+                "route_repair.py",
+                "--manifest",
+                manifest,
+                "--task-state",
+                task_state,
+                "--validator-report",
+                validator_report,
+            )
+
+        self.assertEqual(result["next_action"], "launch_resolution")
+        self.assertIn("invalidated result requires spec or structural resolution", result["reasons"])
+
+    def test_review_failed_shared_infra_launches_semantic_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            task_state = tmp / "task-state.json"
+            validator_report = tmp / "validator-report.json"
+
+            write_json(manifest, {"merge_policy": {"task_commit_policy": "one_commit_per_ralph_task"}})
+            write_json(task_state, {"status": "blocked", "blocker_scope": "shared_infra"})
+            write_json(validator_report, {"outcome": "review_failed"})
+
+            result = run_script(
+                "route_repair.py",
+                "--manifest",
+                manifest,
+                "--task-state",
+                task_state,
+                "--validator-report",
+                validator_report,
+            )
+
+        self.assertEqual(result["next_action"], "launch_semantic_replay")
+        self.assertIn("shared infra conflict requires semantic replay", result["reasons"])
+
+    def test_ready_repair_report_is_consumed_before_other_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            task_state = tmp / "task-state.json"
+            repair_report = tmp / "repair-report.json"
+
+            write_json(manifest, {"merge_policy": {"task_commit_policy": "one_commit_per_ralph_task"}})
+            write_json(task_state, {"status": "blocked", "needs_shared_fix": True})
+            write_json(repair_report, {"status": "ready_to_retry"})
+
+            result = run_script(
+                "route_repair.py",
+                "--manifest",
+                manifest,
+                "--task-state",
+                task_state,
+                "--repair-report",
+                repair_report,
+            )
+
+        self.assertEqual(result["next_action"], "consume_repair")
+        self.assertIn("repair report is ready to consume", result["reasons"])
+
+
+class ClassifyMergeConflictsScriptTests(unittest.TestCase):
+    def test_class_a_conflict_prefers_auto_resolve_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+
+            write_json(
+                manifest,
+                {
+                    "supervisor": {"allow_manual_review": False},
+                    "file_classes": {
+                        "class_a": ["notes/"],
+                        "class_b": ["scripts/"],
+                        "class_c": ["tests/"],
+                    },
+                },
+            )
+
+            result = run_script(
+                "classify_merge_conflicts.py",
+                "--manifest",
+                manifest,
+                "notes/sub-designs/05-remediation-and-merge-surface.md",
+                "tests/test_control_plane_scripts.py",
+            )
+
+        self.assertEqual(result["overall_action"], "auto_resolve_doc")
+        self.assertEqual(result["conflicts"][0]["class"], "class_a")
+        self.assertEqual(result["conflicts"][0]["action"], "auto_resolve_doc")
+
+    def test_unknown_conflict_without_manual_review_launches_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+
+            write_json(
+                manifest,
+                {
+                    "supervisor": {"allow_manual_review": False},
+                    "file_classes": {
+                        "class_a": ["notes/"],
+                        "class_b": ["scripts/"],
+                        "class_c": ["tests/"],
+                    },
+                },
+            )
+
+            result = run_script(
+                "classify_merge_conflicts.py",
+                "--manifest",
+                manifest,
+                "unknown/path.txt",
+            )
+
+        self.assertEqual(result["overall_action"], "launch_resolution")
+        self.assertEqual(result["conflicts"][0]["action"], "launch_resolution")
+
+    def test_dirty_repo_root_forces_defer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+
+            write_json(
+                manifest,
+                {
+                    "supervisor": {"allow_manual_review": True},
+                    "file_classes": {"class_c": ["src/"]},
+                },
+            )
+
+            result = run_script(
+                "classify_merge_conflicts.py",
+                "--manifest",
+                manifest,
+                "--repo-root-dirty",
+                "src/example.py",
+            )
+
+        self.assertEqual(result["overall_action"], "defer_dirty_root")
+        self.assertTrue(result["repo_root_dirty"])
+
+
+class ConfirmationScriptTests(unittest.TestCase):
+    def test_confirm_task_spec_marks_freeze_artifact_and_unblocks_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+            freeze_path = tmp / "specs" / "task-1" / "v0002.freeze.json"
+
+            write_json(
+                manifest,
+                {
+                    "workdir": str(tmp),
+                    "tasks": [{"id": "task-1", "title": "Task 1", "ralph_tasks": []}],
+                },
+            )
+            write_json(
+                state,
+                {
+                    "tasks": {
+                        "task-1": {
+                            "status": "blocked",
+                            "candidate_actions": ["confirm_frozen_spec"],
+                            "spec_version": "v0002",
+                            "confirmation_required": True,
+                            "last_freeze_artifact_path": str(freeze_path),
+                        }
+                    }
+                },
+            )
+            write_json(
+                freeze_path,
+                {
+                    "artifact_kind": "spec_freeze",
+                    "task_id": "task-1",
+                    "spec_version": "v0002",
+                    "frozen_spec_path": str(tmp / "specs" / "task-1" / "task_spec.json"),
+                    "user_confirmed": False,
+                },
+            )
+
+            result = run_script(
+                "confirm_task_spec.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--task-id",
+                "task-1",
+                "--note",
+                "approved for execution",
+                "--source",
+                "operator-session",
+            )
+
+            updated_state = json.loads(state.read_text(encoding="utf-8"))
+            updated_freeze = json.loads(freeze_path.read_text(encoding="utf-8"))
+
+        task_state = updated_state["tasks"]["task-1"]
+        self.assertEqual(result["task_id"], "task-1")
+        self.assertTrue(updated_freeze["user_confirmed"])
+        self.assertEqual(updated_freeze["confirmation_note"], "approved for execution")
+        self.assertEqual(updated_freeze["confirmation_source"], "operator-session")
+        self.assertFalse(task_state["confirmation_required"])
+        self.assertTrue(task_state["spec_user_confirmed"])
+        self.assertEqual(task_state["status"], "pending")
+        self.assertEqual(task_state["candidate_actions"], [])
+
+    def test_confirm_direction_change_clears_gate_and_unblocks_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+
+            write_json(manifest, {"tasks": [{"id": "task-1"}]})
+            write_json(
+                state,
+                {
+                    "tasks": {
+                        "task-1": {
+                            "status": "blocked",
+                            "candidate_actions": ["confirm_direction_change"],
+                            "direction_change_confirmation_required": True,
+                            "pending_direction_change_action": "require_fresh_worktree",
+                        }
+                    }
+                },
+            )
+
+            result = run_script(
+                "confirm_direction_change.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--task-id",
+                "task-1",
+                "--note",
+                "take the fresh worktree path",
+                "--source",
+                "operator-session",
+            )
+
+            updated_state = json.loads(state.read_text(encoding="utf-8"))
+
+        task_state = updated_state["tasks"]["task-1"]
+        self.assertEqual(result["task_id"], "task-1")
+        self.assertEqual(result["pending_direction_change_action"], "require_fresh_worktree")
+        self.assertFalse(task_state["direction_change_confirmation_required"])
+        self.assertEqual(task_state["direction_change_confirmation_note"], "take the fresh worktree path")
+        self.assertEqual(task_state["direction_change_confirmation_source"], "operator-session")
+        self.assertEqual(task_state["status"], "pending")
+        self.assertEqual(task_state["candidate_actions"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
