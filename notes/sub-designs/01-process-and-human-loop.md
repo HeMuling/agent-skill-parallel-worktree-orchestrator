@@ -1,10 +1,22 @@
 # 子设计 01：流程与人工介入
 
-> 状态：暂定设计记录，未实现。
+> 状态：核心流程已实现；本文记录当前落地与剩余缺口。
 
 ## 目标
 
 定义这套设计的总控流程，以及用户默认只在什么时刻参与。
+
+## 当前实现对照
+
+已经落地：
+
+- `Plan Review -> Criteria Alignment -> Taskization Draft -> Taskization Commit -> Execution & Validation` 已经是 runtime 中的 first-class stage machine。
+- `关口 A` 已落地为 frozen spec confirmation gate；未确认前 supervisor 不会派 execution prompt。
+- `关口 B` 已落地为 direction-change confirmation gate；`invalidated`、`reopen_draft`、`reopen_taskization`、`require_fresh_worktree` 等路径会先产出确认包，再等待用户放行。
+
+尚未完全闭环：
+
+- 用户确认仍然通过 repo-local `confirm_task_spec.py` / `confirm_direction_change.py` 完成，还没有更高层的 UI / conversation-native reply bridge。
 
 ## 四段流程
 

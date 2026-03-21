@@ -1,10 +1,24 @@
 # 子设计 03：Spec、Schema 与状态
 
-> 状态：暂定设计记录，未实现。
+> 状态：大部分已实现；本文记录当前 contract 与剩余缺口。
 
 ## 目标
 
 定义 frozen spec 的权威载体、字段放置位置、继承规则，以及 spec / execution 两条状态线。
+
+## 当前实现对照
+
+已经落地：
+
+- `manifest` 作为 seed，`versioned task spec` 作为执行权威，`runtime state` 只负责指向当前版本。
+- `.orchestrator/specs/<task-id>/vNNNN.json`、`vNNNN.freeze.json`、`task_spec.json` 已 materialize。
+- `plan_review.json`、`criteria_alignment.json`、`taskization_draft.json`、`taskization_commit.json`、`criteria_packet.json`、`validation_report.json`、`decision_log.md` 已 materialize。
+- `draft -> alignment_pending -> frozen -> invalidated` 生命周期已接进 runtime；`reopen_draft`、`reopen_alignment`、`reopen_taskization` 和 `refreeze` 已可运行。
+- `taskization draft / taskization commit` 已拆成两层 first-class stage，不再共用单一 taskization lane。
+
+仍未完全落地：
+
+- 文中提到的“只有 spec 已冻结后，task 才能进入正式可执行 spec / manifest”目前在实现上表现为 `taskization_commit -> freeze_spec`，而不是额外再保留一层独立 manifest commit artifact。
 
 ## 权威载体
 

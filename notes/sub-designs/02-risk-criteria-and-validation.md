@@ -1,10 +1,25 @@
 # 子设计 02：风险、标准与验证
 
-> 状态：暂定设计记录，未实现。
+> 状态：核心 contract 已实现；本文记录当前落地与剩余缺口。
 
 ## 目标
 
 定义风险等级、criteria 体系、validator outcome，以及哪些规则应作为通过/失败的核心判断依据。
+
+## 当前实现对照
+
+已经落地：
+
+- `risk_level / tripwire_sensitive / assessment_confidence / risk_drivers / required_controls` 已经进入 frozen task spec。
+- 风险等级已经驱动流程负载：
+  - `low`: 单 `plan-reviewer`，较轻 validator 维度
+  - `medium`: `plan-reviewer + targeted-sidecar`，要求独立 validation
+  - `high`: `plan-reviewer + red-team reviewer`，validator 覆盖全部 review dimensions
+- supervisor 在消费 `plan_review` 和 `validator` report 前，已经会检查这些风险派生出的必需 coverage。
+
+仍未完全落地：
+
+- “独立 reviewer” 目前还是 contract / prompt 级要求，不是独立 runtime lane。
 
 ## 风险等级
 

@@ -67,6 +67,18 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
      --state /path/to/repo/.orchestrator/runtime-state.json \
      --task-id t1 \
      --mode criteria_alignment
+
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1 \
+     --mode taskization_draft
+
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1 \
+     --mode taskization_commit
    ```
 
 6. Launch workers from the materialized local runtime. Do not keep running the long-lived workflow from the original skill path. Use [`references/agent-invocation.md`](agent-invocation.md) for the standard `tmux + codex` launch and prompt-injection contract.
@@ -77,7 +89,7 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
    - classify them with `.orchestrator/scripts/classify_merge_conflicts.py`;
    - route the next action with `.orchestrator/scripts/route_repair.py`.
    - if conflict classification or supervisor routing would become `manual_review` while `supervisor.allow_manual_review=false`, render and launch a resolution prompt instead.
-   - if a spec-scoped resolution should not freeze immediately, let it return `recommended_route = reopen_alignment` or `recommended_route = reopen_draft`; the supervisor will materialize `.orchestrator/reports/<task-id>/criteria_alignment.json` or `.orchestrator/reports/<task-id>/plan_review.json`, plus `.orchestrator/specs/<task-id>/draft.json`, and keep execution blocked until the spec lifecycle moves forward again.
+   - if a spec-scoped resolution should not freeze immediately, let it return `recommended_route = reopen_alignment`, `reopen_taskization`, or `reopen_draft`; the supervisor will materialize the matching upstream artifact plus `.orchestrator/specs/<task-id>/draft.json`, and keep execution blocked until the planning lifecycle moves forward again.
    - if scheduler / merge / replay routing needs AI judgment, render a supervisor decision prompt with `.orchestrator/scripts/render_supervisor_prompt.py` and send it to the `orch-supervisor` session.
 8. After each heartbeat cycle, refresh prompts and snapshots:
 
@@ -111,22 +123,30 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 - Worker and supervisor prompts should consume the current frozen spec from `.orchestrator/specs/<task-id>/vNNNN.json`, not ad hoc copies of criteria.
 - Bootstrap-generated manifest task fields act as seed data for the initial frozen spec. Once the spec exists, treat the versioned spec as the execution-time authority.
 - `.orchestrator/scripts/manage_task_spec.py` now owns three lifecycle operations:
+- `.orchestrator/scripts/manage_task_spec.py` now owns four lifecycle operations:
   - `--mode freeze` to mint `vNNNN.json` plus `vNNNN.freeze.json`;
   - `--mode reopen_alignment` to materialize `criteria_alignment.json` and refresh `draft.json`;
+  - `--mode reopen_taskization` to materialize `taskization_draft.json` and refresh `draft.json`;
   - `--mode reopen_draft` to materialize `plan_review.json` and refresh `draft.json`.
 - `render_task_prompt.py` now covers upstream stage prompts too:
   - `plan_review` for `spec_status=draft`
-  - `criteria_alignment` for `spec_status=alignment_pending`
+  - `criteria_alignment` for `spec_status=alignment_pending` with no active planning stage
+  - `taskization_draft` and `taskization_commit` for the two taskization phases
   - these reuse the resolution session lane, but they are distinct prompt/report modes.
 - When `confirmation_required=true`, supervisor heartbeat materializes:
   - `.orchestrator/reports/<task-id>/confirmation_request.json`
   - `.orchestrator/prompts/<task-id>/confirmation_request.md`
   - both point at the current frozen spec, freeze artifact, confirmation reason, and the repo-local `confirm_task_spec.py` command.
+- When `direction_change_confirmation_required=true`, supervisor heartbeat materializes:
+  - `.orchestrator/reports/<task-id>/direction_change_request.json`
+  - `.orchestrator/prompts/<task-id>/direction_change_request.md`
+  - both point at the queued reopen/fresh-worktree action and the repo-local `confirm_direction_change.py` command.
+- Bootstrap materializes repo-stable role files under `roles_root` and every rendered stage prompt now carries the resolved `professional_role + functional_role` bundle plus role file paths.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
 - `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.
 - [`assets/manifest.template.json`](../assets/manifest.template.json) is the seed file. [`assets/task_spec.template.json`](../assets/task_spec.template.json) and [`assets/spec_freeze.template.json`](../assets/spec_freeze.template.json) show the runtime-facing structure that bootstrap materializes.
-- [`scripts/supervisor_loop.py.tmpl`](../scripts/supervisor_loop.py.tmpl) remains a bootstrap skeleton, not a complete runtime.
+- [`scripts/supervisor_loop.py.tmpl`](../scripts/supervisor_loop.py.tmpl) is the bootstrap seed for the repo-local supervisor loop. It already contains the core state machine, but repo-specific worker launch and integration policy still belong to the target repo.
 
 ## Default Safety Rules
 

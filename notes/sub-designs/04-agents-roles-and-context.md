@@ -1,10 +1,23 @@
 # 子设计 04：Agent、角色与上下文
 
-> 状态：暂定设计记录，未实现。
+> 状态：核心 role contract 已实现；本文记录当前落地与剩余缺口。
 
 ## 目标
 
 定义专业角色、功能型 subagent、runtime lane、role files，以及 token 使用策略。
+
+## 当前实现对照
+
+已经落地：
+
+- `professional_role + functional_role` 已进入 task spec / prompt contract。
+- `role_contract.py` 会按 stage 解析 role bundle，并把 supporting roles、expected artifact、escalation rule 一起注入 prompt。
+- repo-stable `roles_root` 已由 bootstrap materialize，当前内置了 professional / functional 两组 role files。
+- `plan_review`、`criteria_alignment`、`taskization_draft`、`taskization_commit`、`worker`、`validator`、`repair`、`semantic_replay`、`resolution` 都已经有 stage-aware role profile。
+
+仍未完全落地：
+
+- 这里讨论的“是否值得分出独立 sidecar subagent”目前主要仍是 prompt / contract 级表达，不是新的 runtime lane 或自动 agent fan-out。
 
 ## 角色拆分
 

@@ -36,6 +36,10 @@ If the job is a single-agent iterative build loop without orchestration, this sk
 - **Keep a local name registry**: store a repo-local semantic-name to task-id mapping under `.orchestrator/name-registry.json`.
 - **Local runtime after bootstrap**: once `.orchestrator/` is materialized, run `.orchestrator/scripts/*` and `.orchestrator/supervisor_loop.py`, not the original skill-path scripts for the long-lived workflow.
 - **No manual copy workflow**: do not tell the agent to manually `cp` individual Python files and run them. Bootstrap materializes the repo-local runtime.
+- **Planning is stage-based**: upstream work must move through `plan_review -> criteria_alignment -> taskization_draft -> taskization_commit` before a new frozen spec is minted.
+- **Two human gates are fixed**: execution waits on frozen-spec confirmation, and direction-changing routes wait on a second confirmation packet.
+- **Risk changes control load**: `risk_level` must alter required plan-review coverage and validator review dimensions, not just prompt wording.
+- **Roles are repo-stable assets**: prompts should load `professional_role + functional_role` from repo-stable role files, not bury all role behavior in inline prompt prose.
 - **Prompts are state-derived artifacts**: render worker / repair / replay / resolution prompts from templates + manifest context + runtime state + prior reports; do not hand-write fresh prompts on every loop.
 - **Interactive agent delivery is standardized**: long-lived Codex TUI sessions run in tmux, prompts are injected with `load-buffer + paste-buffer`, and JSON report files under `.orchestrator/reports/` are authoritative.
 
@@ -99,8 +103,16 @@ Prompt materialization contract:
 
 - every active parent task must have a rendered prompt artifact under `.orchestrator/prompts/<task-id>/`;
 - the rendered prompt must be derived from template + manifest + runtime state + previous report / last-attempt memory;
+- every rendered stage prompt must carry the resolved `professional_role`, `functional_role`, supporting roles, and their repo-stable role file paths;
 - background information may come from `background[]`, `context[]`, or `.orchestrator/context/*.md`;
 - the supervisor heartbeat must refresh prompts after meaningful state changes.
+
+Stable artifact contract:
+
+- `.orchestrator/specs/<task-id>/task_spec.json` is the current working task spec mirror;
+- `.orchestrator/reports/<task-id>/criteria_packet.json` is the compact cross-stage packet the next stage should consume first;
+- `.orchestrator/reports/<task-id>/validation_report.json` is the stable validator artifact;
+- `.orchestrator/reports/<task-id>/decision_log.md` is the append-only control-plane audit trail.
 
 ### 3. Plan-To-Manifest
 
@@ -191,10 +203,15 @@ Scripts in [`scripts/`](scripts/) provide:
 - [`apply_supervisor_updates.py`](scripts/apply_supervisor_updates.py): apply structured Class A shared-doc updates on the integration surface and record a supervisor-owned commit.
 - [`classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py): classify conflicted paths as Class A/B/C and recommend `auto_resolve_doc`, `semantic_replay`, `normal_merge`, or `defer_dirty_root`.
 - [`route_repair.py`](scripts/route_repair.py): choose the next repair action from task state, repair report, and repo-root cleanliness.
+- [`role_contract.py`](scripts/role_contract.py): resolve repo-stable role files and emit stage-aware role bundles.
 - [`render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py): render a supervisor decision prompt and decision report path under `.orchestrator/prompts/supervisor/` and `.orchestrator/reports/supervisor/`.
-- [`render_task_prompt.py`](scripts/render_task_prompt.py): render worker, repair, semantic-replay, resolution, plan-review, or criteria-alignment prompts from manifest + runtime state + prior reports + background context.
+- [`render_task_prompt.py`](scripts/render_task_prompt.py): render worker, validator, repair, semantic-replay, resolution, plan-review, criteria-alignment, taskization-draft, or taskization-commit prompts from manifest + runtime state + prior reports + background context.
 - [`render_status_snapshot.py`](scripts/render_status_snapshot.py): render `status_snapshot.json` and `status_snapshot.md` from manifest + runtime state.
 - [`render_confirmation_request.py`](scripts/render_confirmation_request.py): materialize the repo-local confirmation packet for any frozen spec that is waiting on user confirmation.
+- [`render_direction_change_request.py`](scripts/render_direction_change_request.py): materialize the second human-gate packet for invalidation, reopen, and fresh-worktree direction changes.
+- [`manage_task_spec.py`](scripts/manage_task_spec.py): mint new frozen specs, reopen draft/alignment/taskization, and refresh draft artifacts.
+- [`confirm_task_spec.py`](scripts/confirm_task_spec.py): confirm the current frozen spec and release execution.
+- [`confirm_direction_change.py`](scripts/confirm_direction_change.py): confirm a hard-stop / direction-change packet so the queued route can apply.
 - [`tmux_codex_session.py`](scripts/tmux_codex_session.py): standardize tmux-backed interactive Codex session launch, prompt injection, and pane capture.
 - [`cleanup_runtime.py`](scripts/cleanup_runtime.py): identify and optionally clean orphan sessions, finished worktrees, and stale repair worktrees.
 
@@ -204,6 +221,8 @@ Templates in [`assets/`](assets/) provide output-facing seed files:
 - [`worker_prompt.md.tmpl`](assets/worker_prompt.md.tmpl)
 - [`plan_review_prompt.md.tmpl`](assets/plan_review_prompt.md.tmpl)
 - [`criteria_alignment_prompt.md.tmpl`](assets/criteria_alignment_prompt.md.tmpl)
+- [`taskization_prompt.md.tmpl`](assets/taskization_prompt.md.tmpl)
+- [`taskization_commit_prompt.md.tmpl`](assets/taskization_commit_prompt.md.tmpl)
 - [`repair_prompt.md.tmpl`](assets/repair_prompt.md.tmpl)
 - [`semantic_replay_prompt.md.tmpl`](assets/semantic_replay_prompt.md.tmpl)
 - [`resolution_prompt.md.tmpl`](assets/resolution_prompt.md.tmpl)
@@ -226,14 +245,16 @@ This scaffolding covers runtime bootstrap and prompt materialization, but it doe
 4. Run [`scripts/validate_manifest.py`](scripts/validate_manifest.py) on the local manifest before any worker launch.
 5. Render prompts with [`scripts/render_task_prompt.py`](scripts/render_task_prompt.py) before each turn:
    - `plan_review` when `spec_status=draft`;
-   - `criteria_alignment` when `spec_status=alignment_pending`;
+   - `criteria_alignment` when `spec_status=alignment_pending` and `planning_stage=''`;
+   - `taskization_draft` when `spec_status=alignment_pending` and `planning_stage=taskization_draft`;
+   - `taskization_commit` when `spec_status=alignment_pending` and `planning_stage=taskization_commit`;
    - `worker` / `validator` / `repair` / `semantic_replay` / `resolution` during execution and recovery.
 6. Launch supervisor / worker / repair / replay / resolution sessions with the repo-local `tmux + codex` contract in [`references/agent-invocation.md`](references/agent-invocation.md).
 7. Run one worker per parent-task worktree and execute Ralph tasks serially in that worktree.
 8. On blocks, use [`scripts/classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py) and [`scripts/route_repair.py`](scripts/route_repair.py).
    - if a path would normally require `manual_review` but `supervisor.allow_manual_review=false`, route the task into the resolution channel instead of stopping for human review.
 9. When scheduler or merge routing needs AI judgment, render a supervisor prompt with [`scripts/render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py) and send it to the long-lived supervisor session.
-10. Refresh prompts and snapshots on supervisor heartbeats, materialize confirmation packets for blocked frozen specs, validate JSON reports before consuming them, merge only on a clean repo root, then inspect cleanup candidates with [`scripts/cleanup_runtime.py`](scripts/cleanup_runtime.py).
+10. Refresh prompts and snapshots on supervisor heartbeats, materialize confirmation packets and direction-change packets when gates are active, validate JSON reports before consuming them, merge only on a clean repo root, then inspect cleanup candidates with [`scripts/cleanup_runtime.py`](scripts/cleanup_runtime.py).
 
 Read [`references/template-usage.md`](references/template-usage.md) for the repo-local command sequence.
 
@@ -256,6 +277,9 @@ Read [`references/template-usage.md`](references/template-usage.md) for the repo
 
 - The supervisor runs as a long-lived loop, not a one-off helper.
 - Each heartbeat must poll sessions, refresh prompts, refresh snapshots, route retry/repair/replay/resolution, consume reports, gate merges on a clean repo root, and clean stale runtime artifacts.
+- Each heartbeat must also enforce the two human gates:
+  - `confirmation_required` for frozen specs;
+  - `direction_change_confirmation_required` for invalidation, reopen, and fresh-worktree routes.
 - Automatic repair is mandatory:
   - task-local failures retry in the parent worktree;
   - shared blockers go to a dedicated repair worktree;
