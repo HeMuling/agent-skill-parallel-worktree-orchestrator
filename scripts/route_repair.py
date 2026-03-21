@@ -18,6 +18,16 @@ def _outcome(report: dict, task_state: dict) -> str:
     return str(report.get("outcome") or task_state.get("last_validator_outcome") or "").strip().lower()
 
 
+def _local_remediation_mode(task_state: dict, action: str) -> str:
+    if action == "gather_evidence":
+        return "gather_evidence"
+    if action != "retry_local":
+        return ""
+    if str(task_state.get("pending_commit") or "").strip():
+        return "same_worktree_remediation"
+    return "follow_up_same_session"
+
+
 def _decide(
     task_state: dict,
     validator_report: dict,
@@ -123,6 +133,7 @@ def main() -> None:
     )
     result = {
         "next_action": action,
+        "local_remediation_mode": _local_remediation_mode(task_state, action),
         "reasons": reasons,
         "task_status": task_state.get("status"),
         "validator_outcome": _outcome(validator_report, task_state),

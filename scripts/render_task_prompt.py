@@ -345,6 +345,7 @@ def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
     last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "worker")
     last_validator = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "validator")
     last_attempt = task_state.get("last_attempt") or {}
+    local_remediation = task_state.get("active_local_remediation") or {}
     summary = str(last_report.get("summary") or last_attempt.get("summary") or task_state.get("summary") or "").strip()
     paths = _default_task_paths(task, task_state, runtime_root)
     risk = _risk(task_spec)
@@ -399,6 +400,12 @@ def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
             task_state.get("last_validator_outcome")
             or last_validator.get("outcome")
             or "No validator outcome recorded"
+        ),
+        "local_remediation_mode": str(local_remediation.get("mode") or "No active local remediation recorded."),
+        "local_remediation_id": str(local_remediation.get("remediation_id") or "n/a"),
+        "local_remediation_summary": str(local_remediation.get("summary") or "No active local remediation recorded."),
+        "local_remediation_report_path": str(
+            task_state.get("last_local_remediation_report_path") or "n/a"
         ),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
         "gates": _bullet_list([str(item) for item in ralph_task.get("gates", [])]),

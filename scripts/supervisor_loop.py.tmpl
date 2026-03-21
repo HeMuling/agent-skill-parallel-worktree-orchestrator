@@ -295,6 +295,10 @@ def _fresh_worktree_report_path(task_id: str) -> Path:
     return _report_path(task_id, "fresh_worktree.json")
 
 
+def _local_remediation_report_path(task_id: str) -> Path:
+    return _report_path(task_id, "local_remediation.json")
+
+
 def _freeze_artifact_path(task_id: str, spec_version: str) -> Path:
     return RUNTIME_ROOT / "specs" / task_id / f"{spec_version}.freeze.json"
 
@@ -717,6 +721,101 @@ def _record_validation_artifact(task_state: dict, task_id: str, ralph_task_id: s
     return str(output_path)
 
 
+def _infer_local_remediation_mode(task_state: dict, route: str, route_info: dict | None = None) -> str:
+    info = route_info or {}
+    explicit = str(info.get("local_remediation_mode") or "").strip()
+    if explicit:
+        return explicit
+    if route == "gather_evidence":
+        return "gather_evidence"
+    if route != "retry_local":
+        return ""
+    if str(task_state.get("pending_commit") or "").strip():
+        return "same_worktree_remediation"
+    return "follow_up_same_session"
+
+
+def _write_local_remediation_artifact(task_state: dict, task_id: str, payload: dict) -> str:
+    path = _local_remediation_report_path(task_id)
+    _write_json(path, payload)
+    task_state["last_local_remediation_report_path"] = str(path)
+    return str(path)
+
+
+def _complete_local_remediation(task_state: dict, task_id: str, *, result: str, summary: str = "") -> None:
+    active = task_state.get("active_local_remediation")
+    if not isinstance(active, dict) or not active:
+        return
+    updated = dict(active)
+    updated["status"] = "completed"
+    updated["result"] = str(result).strip() or "completed"
+    updated["completed_at"] = _utc_now()
+    if summary:
+        updated["completion_summary"] = str(summary).strip()
+    _write_local_remediation_artifact(task_state, task_id, updated)
+    task_state["active_local_remediation"] = {}
+    history = task_state.setdefault("local_remediation_history", [])
+    if history and isinstance(history[-1], dict) and history[-1].get("remediation_id") == updated.get("remediation_id"):
+        history[-1] = updated
+    else:
+        history.append(updated)
+
+
+def _start_local_remediation(
+    manifest: dict,
+    state: dict,
+    task_id: str,
+    *,
+    route: str,
+    source: str,
+    summary: str,
+    route_info: dict | None = None,
+) -> None:
+    task_state = state["tasks"][task_id]
+    mode = _infer_local_remediation_mode(task_state, route, route_info)
+    if not mode:
+        return
+    current_ralph_id = _current_ralph_id(manifest, state, task_id)
+    pending_commit = str(task_state.get("pending_commit") or "").strip()
+    fingerprint = _stable_hash(
+        {
+            "task_id": task_id,
+            "current_ralph_task": current_ralph_id,
+            "mode": mode,
+            "route": route,
+            "source": source,
+            "pending_commit": pending_commit,
+            "summary": summary,
+        }
+    )
+    active = task_state.get("active_local_remediation")
+    if isinstance(active, dict) and active.get("fingerprint") == fingerprint and active.get("status") == "active":
+        return
+    sequence = int(task_state.get("local_remediation_sequence") or 0) + 1
+    task_state["local_remediation_sequence"] = sequence
+    payload = {
+        "artifact_kind": "local_remediation",
+        "task_id": task_id,
+        "spec_version": str(task_state.get("spec_version") or DEFAULT_SPEC_VERSION),
+        "current_ralph_task": current_ralph_id,
+        "remediation_id": f"{current_ralph_id}-remediation-{sequence:02d}",
+        "mode": mode,
+        "route": route,
+        "source": source,
+        "summary": str(summary or task_state.get("summary") or "").strip(),
+        "validator_outcome": str(task_state.get("last_validator_outcome") or "").strip(),
+        "pending_commit": pending_commit,
+        "started_at": _utc_now(),
+        "status": "active",
+        "fingerprint": fingerprint,
+    }
+    report_path = _write_local_remediation_artifact(task_state, task_id, payload)
+    payload["report_path"] = report_path
+    task_state["active_local_remediation"] = payload
+    history = task_state.setdefault("local_remediation_history", [])
+    history.append(payload)
+
+
 def _sync_spec_confirmation_state(manifest: dict, state: dict, task_id: str) -> None:
     task_state = state["tasks"][task_id]
     spec_version = str(task_state.get("spec_version") or "v0001").strip() or "v0001"
@@ -1101,10 +1200,13 @@ def _reject_invalid_report(task_state: dict, kind: str, path: Path, validation: 
     }
 
 
-def _recommended_route(manifest: dict, task_state: dict, validator_report: dict) -> str:
+def _recommended_route(manifest: dict, task_state: dict, validator_report: dict) -> dict:
     explicit = str(validator_report.get("recommended_route") or "").strip()
     if explicit:
-        return explicit
+        return {
+            "next_action": explicit,
+            "local_remediation_mode": _infer_local_remediation_mode(task_state, explicit),
+        }
 
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
         json.dump(task_state, handle, ensure_ascii=False, indent=2)
@@ -1126,7 +1228,11 @@ def _recommended_route(manifest: dict, task_state: dict, validator_report: dict)
         try:
             cmd.extend(["--validator-report", str(validator_path)])
             result = _run_json(cmd)
-            return str(result.get("next_action") or "").strip() or "no_action"
+            return {
+                "next_action": str(result.get("next_action") or "").strip() or "no_action",
+                "local_remediation_mode": str(result.get("local_remediation_mode") or "").strip(),
+                "reasons": result.get("reasons") or [],
+            }
         finally:
             validator_path.unlink(missing_ok=True)
     finally:
@@ -1772,7 +1878,13 @@ def consume_parent_report(manifest: dict, state: dict, task_id: str) -> dict:
     }
 
 
-def _resume_parent_task_after_shared_fix(task_state: dict, report: dict) -> None:
+def _resume_parent_task_after_shared_fix(task_state: dict, task_id: str, report: dict) -> None:
+    _complete_local_remediation(
+        task_state,
+        task_id,
+        result="superseded_by_shared_fix",
+        summary=str(report.get("summary") or task_state.get("summary") or "").strip(),
+    )
     task_state["needs_shared_fix"] = False
     task_state["blocker_summary"] = ""
     task_state["candidate_actions"] = []
@@ -1814,7 +1926,7 @@ def consume_repair_report(state: dict, task_id: str) -> dict:
     if replayed_paths:
         task_state["conflicted_paths"] = [str(item) for item in replayed_paths if str(item).strip()]
     if status == "ready_to_retry":
-        _resume_parent_task_after_shared_fix(task_state, report)
+        _resume_parent_task_after_shared_fix(task_state, task_id, report)
     elif status == "needs_semantic_replay":
         task_state["status"] = "semantic_replay_required"
     elif status == "failed":
@@ -1849,7 +1961,7 @@ def consume_replay_report(state: dict, task_id: str) -> dict:
     task_state["conflicted_paths"] = [str(item) for item in replayed_paths if str(item).strip()]
     status = str(report.get("status") or "").strip().lower()
     if status == "ready_to_retry":
-        _resume_parent_task_after_shared_fix(task_state, report)
+        _resume_parent_task_after_shared_fix(task_state, task_id, report)
     elif status == "failed":
         task_state["status"] = "blocked"
     return {
@@ -1862,6 +1974,7 @@ def consume_replay_report(state: dict, task_id: str) -> dict:
 
 def _mark_ralph_passed(manifest: dict, state: dict, task_id: str, current_ralph_id: str) -> None:
     task_state = state["tasks"][task_id]
+    _complete_local_remediation(task_state, task_id, result="resolved", summary="Validator passed the current Ralph task")
     completed = task_state.setdefault("completed_ralph_tasks", [])
     if current_ralph_id not in completed:
         completed.append(current_ralph_id)
@@ -1886,7 +1999,14 @@ def _mark_ralph_passed(manifest: dict, state: dict, task_id: str, current_ralph_
     task_state["status"] = "ready_to_merge"
 
 
-def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator_report: dict, route: str) -> None:
+def _apply_validation_route(
+    manifest: dict,
+    state: dict,
+    task_id: str,
+    validator_report: dict,
+    route: str,
+    route_info: dict | None = None,
+) -> None:
     task_state = state["tasks"][task_id]
     summary = str(validator_report.get("summary") or task_state.get("summary") or "").strip()
     task_state["summary"] = summary
@@ -1895,6 +2015,7 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
     task_state["validator_pending"] = False
 
     if route == "launch_resolution":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=summary)
         if str(validator_report.get("failure_scope") or "").strip().lower() == "structural":
             task_state["resolution_scope"] = "spec"
         if str(task_state.get("spec_status") or "") == "invalidated":
@@ -1916,14 +2037,17 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
         return
 
     if route == "launch_semantic_replay":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=summary)
         task_state["status"] = "semantic_replay_required"
         return
 
     if route == "launch_repair":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=summary)
         task_state["status"] = "repair_in_progress"
         return
 
     if route == "require_fresh_worktree":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=summary)
         _queue_direction_change_confirmation(
             task_state,
             action="require_fresh_worktree",
@@ -1934,9 +2058,19 @@ def _apply_validation_route(manifest: dict, state: dict, task_id: str, validator
         return
 
     if route in {"gather_evidence", "retry_local"}:
+        _start_local_remediation(
+            manifest,
+            state,
+            task_id,
+            route=route,
+            source="validator",
+            summary=summary,
+            route_info=route_info,
+        )
         task_state["status"] = "blocked"
         return
 
+    _complete_local_remediation(task_state, task_id, result="superseded", summary=summary)
     task_state["status"] = "blocked"
 
 
@@ -2034,8 +2168,9 @@ def consume_validator_report(manifest: dict, state: dict, task_id: str) -> dict:
             else:
                 task_state["spec_invalidated_reason"] = summary
 
-    route = _recommended_route(manifest, task_state, report)
-    _apply_validation_route(manifest, state, task_id, report, route)
+    route_info = _recommended_route(manifest, task_state, report)
+    route = str(route_info.get("next_action") or "").strip()
+    _apply_validation_route(manifest, state, task_id, report, route, route_info)
     _append_decision_log(
         manifest,
         task_id,
@@ -2722,17 +2857,30 @@ def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str
     task_state["candidate_actions"] = [action] if action else []
 
     if action in {"normal_merge", "merge_now", "approve_merge", "mark_merged"}:
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         task_state["status"] = "ready_to_merge"
         task_state["parent_ready_to_merge"] = True
     elif action == "launch_resolution":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         queue_resolution(manifest, state, task_id)
     elif action == "launch_semantic_replay":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         task_state["status"] = "semantic_replay_required"
     elif action == "launch_repair":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         task_state["status"] = "repair_in_progress"
     elif action in {"retry_local", "resume_worker"}:
+        _start_local_remediation(
+            manifest,
+            state,
+            task_id,
+            route="retry_local",
+            source="supervisor",
+            summary=str(task_state.get("summary") or "").strip(),
+        )
         task_state["status"] = "running"
     elif action == "require_fresh_worktree":
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         _queue_direction_change_confirmation(
             task_state,
             action="require_fresh_worktree",
@@ -2741,6 +2889,7 @@ def consume_supervisor_decision_report(manifest: dict, state: dict, task_id: str
             summary=str(task_state.get("summary") or "").strip(),
         )
     elif action in {"manual_review", "auto_resolve_doc"}:
+        _complete_local_remediation(task_state, task_id, result="superseded", summary=str(task_state.get("summary") or ""))
         task_state["status"] = "blocked"
     return {
         "task_id": task_id,
@@ -3175,6 +3324,10 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("supervisor_updates_pending", [])
         task_state.setdefault("last_supervisor_apply_path", "")
         task_state.setdefault("last_supervisor_apply_commit", "")
+        task_state.setdefault("local_remediation_sequence", 0)
+        task_state.setdefault("active_local_remediation", {})
+        task_state.setdefault("local_remediation_history", [])
+        task_state.setdefault("last_local_remediation_report_path", "")
         task_state.setdefault("last_merge_report_path", "")
         task_state.setdefault("merge_commit", "")
         task_state.setdefault("fresh_worktree_generation", 0)
@@ -3282,10 +3435,13 @@ def heartbeat(manifest: dict, state: dict) -> None:
                     continue
             task_state["candidate_actions"] = [route] if route else []
             if route == "launch_repair":
+                _complete_local_remediation(task_state, task["id"], result="superseded", summary=str(task_state.get("summary") or ""))
                 task_state["status"] = "repair_in_progress"
             elif route == "launch_semantic_replay":
+                _complete_local_remediation(task_state, task["id"], result="superseded", summary=str(task_state.get("summary") or ""))
                 task_state["status"] = "semantic_replay_required"
             elif route == "require_fresh_worktree":
+                _complete_local_remediation(task_state, task["id"], result="superseded", summary=str(task_state.get("summary") or ""))
                 _queue_direction_change_confirmation(
                     task_state,
                     action="require_fresh_worktree",
@@ -3295,8 +3451,20 @@ def heartbeat(manifest: dict, state: dict) -> None:
                     report_path=str(resolution_result.get("report_path") or ""),
                 )
             elif route in {"", "resume_worker", "retry_local", "no_action", "passed"}:
+                if route in {"resume_worker", "retry_local"}:
+                    _start_local_remediation(
+                        manifest,
+                        state,
+                        task["id"],
+                        route="retry_local",
+                        source="resolution",
+                        summary=str(task_state.get("summary") or report.get("summary") or "").strip(),
+                    )
+                else:
+                    _complete_local_remediation(task_state, task["id"], result="superseded", summary=str(task_state.get("summary") or ""))
                 task_state["status"] = "running"
             else:
+                _complete_local_remediation(task_state, task["id"], result="superseded", summary=str(task_state.get("summary") or ""))
                 task_state["status"] = "blocked"
         _sync_spec_confirmation_state(manifest, state, task["id"])
         _sync_task_artifacts(manifest, state, task["id"])

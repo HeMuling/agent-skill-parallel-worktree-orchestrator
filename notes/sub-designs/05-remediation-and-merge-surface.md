@@ -29,11 +29,12 @@
 
 仍未完全落地：
 
-- `follow-up in same session` 还不是 first-class runtime artifact；当前更接近 `retry_local`。
-- `same worktree remediation Ralph task` 还不是独立 lifecycle；当前更多被折叠进：
-  - `retry_local`
-  - `gather_evidence`
-- 文中的 remediation 矩阵还不是逐项一一映射到 runtime state / action 名字。
+- `follow-up in same session` 与 `same worktree remediation` 现已进入 runtime state，表现为：
+  - `local_remediation.mode = follow_up_same_session | same_worktree_remediation | gather_evidence`
+  - 稳定的 `remediation_id`
+  - `local_remediation_history`
+  - `local_remediation.json`
+- 本地 remediation 现在已是 first-class runtime artifact，但它仍是 runtime remediation lifecycle，不是 manifest 中预声明的 Ralph task。
 - `Class A` merge preflight 虽然会产出 `auto_resolve_doc`，但这条路还没有形成完整的自动闭环；当前仍更接近 supervisor 阻塞后介入。
 
 ## 失败类型
@@ -65,9 +66,9 @@
 ### `implementation defect`
 
 - pre-commit、局部、spec 未变：设计目标是 `follow-up in same session`
-  - 当前 runtime 更接近 `retry_local`
+  - 当前 runtime 记录为 `retry_local + local_remediation.mode=follow_up_same_session`
 - 已有 formal commit，但仍属局部实现问题：设计目标是 `same worktree remediation Ralph task`
-  - 当前还没有独立 remediation Ralph lifecycle
+  - 当前 runtime 记录为 `retry_local + local_remediation.mode=same_worktree_remediation`
 - 涉及共享面：`repair` 或 `replay`
 
 ### `evidence deficit`
@@ -80,7 +81,7 @@
 ### `review_failed(local)`
 
 - 设计目标是默认 `same worktree remediation Ralph task`
-  - 当前 runtime 更接近 `retry_local`
+  - 当前 runtime 记录为 `retry_local + local_remediation.mode=same_worktree_remediation`
 - 若问题位于共享面，则按 file class 进入 `repair` 或 `replay`
 
 ### `review_failed(structural)`
@@ -118,8 +119,10 @@
 
 补充说明：
 
-- 这一概念当前还没有独立 runtime artifact。
-- 现有实现里最接近它的是 `retry_local`。
+- 这一概念现在已有独立 runtime artifact：
+  - `active_local_remediation`
+  - `local_remediation_history`
+  - `local_remediation.json`
 
 ## Fresh Worktree 的正式触发条件
 

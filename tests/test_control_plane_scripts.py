@@ -105,6 +105,54 @@ class RouteRepairScriptTests(unittest.TestCase):
         self.assertEqual(result["next_action"], "consume_repair")
         self.assertIn("repair report is ready to consume", result["reasons"])
 
+    def test_retry_local_without_commit_is_follow_up_same_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            task_state = tmp / "task-state.json"
+            validator_report = tmp / "validator-report.json"
+
+            write_json(manifest, {"merge_policy": {"task_commit_policy": "one_commit_per_ralph_task"}})
+            write_json(task_state, {"status": "blocked"})
+            write_json(validator_report, {"outcome": "review_failed", "failure_scope": "local"})
+
+            result = run_script(
+                "route_repair.py",
+                "--manifest",
+                manifest,
+                "--task-state",
+                task_state,
+                "--validator-report",
+                validator_report,
+            )
+
+        self.assertEqual(result["next_action"], "retry_local")
+        self.assertEqual(result["local_remediation_mode"], "follow_up_same_session")
+
+    def test_retry_local_with_pending_commit_is_same_worktree_remediation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            task_state = tmp / "task-state.json"
+            validator_report = tmp / "validator-report.json"
+
+            write_json(manifest, {"merge_policy": {"task_commit_policy": "one_commit_per_ralph_task"}})
+            write_json(task_state, {"status": "blocked", "pending_commit": "abc1234"})
+            write_json(validator_report, {"outcome": "review_failed", "failure_scope": "local"})
+
+            result = run_script(
+                "route_repair.py",
+                "--manifest",
+                manifest,
+                "--task-state",
+                task_state,
+                "--validator-report",
+                validator_report,
+            )
+
+        self.assertEqual(result["next_action"], "retry_local")
+        self.assertEqual(result["local_remediation_mode"], "same_worktree_remediation")
+
 
 class ClassifyMergeConflictsScriptTests(unittest.TestCase):
     def test_class_a_conflict_prefers_auto_resolve_doc(self) -> None:
@@ -397,6 +445,13 @@ class StatusSnapshotScriptTests(unittest.TestCase):
                             "last_direction_change_request_md_path": str(
                                 tmp / "prompts" / "task-1" / "direction_change_request.md"
                             ),
+                            "active_local_remediation": {
+                                "mode": "same_worktree_remediation",
+                                "remediation_id": "ralph-1-remediation-01",
+                            },
+                            "last_local_remediation_report_path": str(
+                                tmp / "reports" / "task-1" / "local_remediation.json"
+                            ),
                         }
                     },
                 },
@@ -422,6 +477,7 @@ class StatusSnapshotScriptTests(unittest.TestCase):
         self.assertIn("spec_confirmation", gate_kinds)
         self.assertIn("direction_change", gate_kinds)
         self.assertIn("Operator Gates", markdown)
+        self.assertIn("same_worktree_remediation", markdown)
 
 
 if __name__ == "__main__":

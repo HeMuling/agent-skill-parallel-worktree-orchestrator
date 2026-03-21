@@ -58,6 +58,8 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "resolution_scope": task_state.get("resolution_scope"),
                 "resolution_case_id": task_state.get("resolution_case_id"),
                 "resolution_attempt_count": task_state.get("resolution_attempt_count", 0),
+                "active_local_remediation": task_state.get("active_local_remediation") or {},
+                "last_local_remediation_report_path": task_state.get("last_local_remediation_report_path", ""),
             }
         )
     return items
@@ -162,6 +164,14 @@ def _render_markdown(snapshot: dict) -> str:
                     f" (resolution `{item.get('resolution_scope') or 'execution'}`: `{resolution_case_id}`, "
                     f"attempts: `{item.get('resolution_attempt_count', 0)}`)"
                 )
+            local_remediation = item.get("active_local_remediation") or {}
+            if isinstance(local_remediation, dict) and local_remediation.get("mode"):
+                line += (
+                    f" (local remediation: `{local_remediation.get('mode')}`"
+                    f", id: `{local_remediation.get('remediation_id') or 'pending'}`)"
+                )
+                if item.get("last_local_remediation_report_path"):
+                    line += f" (remediation artifact: `{item['last_local_remediation_report_path']}`)"
             lines.append(line)
 
     add_section("Active Tasks", snapshot["active_tasks"])
