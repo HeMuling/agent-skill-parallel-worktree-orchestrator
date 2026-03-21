@@ -24,6 +24,30 @@
 - 不把所有冻结内容直接堆进 manifest
 - worker / validator / supervisor 执行期读取当前 frozen spec
 
+## Versioned Task Spec 的落点与命名
+
+当前采用 versioned task spec，而不是单文件覆盖式 spec。
+
+建议路径：
+
+- `.orchestrator/specs/<task-id>/v0001.json`
+- `.orchestrator/specs/<task-id>/v0002.json`
+
+规则：
+
+- `vNNNN.json` 一旦 frozen 就不可原地修改
+- 新一轮 freeze 只能生成新版本
+- 当前生效版本由 `runtime state` 的 `spec_version` 和 `frozen_spec_path` 指向
+- 不使用 `current.json`、`latest.json` 或 symlink 作为权威来源
+- `manifest` 不复制完整 frozen spec，只保留 orchestration 所需信息
+
+保留 versioned spec 的原因：
+
+- 当前设计允许 spec 在执行中被重新对齐、失效或重写
+- worker、validator 和 supervisor 需要明确知道结果对应哪一版标准
+- 旧报告和旧结果不能在标准漂移后被隐式继续消费
+- versioned spec 可以避免用“新标准解释旧结果”
+
 ## 字段分层
 
 ### Artifact
@@ -46,9 +70,39 @@
 
 承载执行期真正需要的冻结契约。
 
+补充原则：
+
+- JSON 是执行期权威格式
+- 如需人类友好视图，可以额外 materialize 为非权威文档
+- 权威消费方始终读取 versioned JSON spec
+
 ### Runtime State
 
 承载运行时状态、版本指向、报告位置和路由信息。
+
+## Freeze Artifact
+
+除了 versioned task spec 之外，还保留一份 freeze 审计 artifact。
+
+最小字段包括：
+
+- `artifact_kind = spec_freeze`
+- `task_id`
+- `spec_version`
+- `frozen_spec_path`
+- `review_artifact_paths`
+- `risk_level`
+- `tripwire_sensitive`
+- `user_confirmed`
+- `summary`
+- `resolved_open_questions`
+- `carried_assumptions`
+
+用途：
+
+- 说明这一版 spec 为什么可以进入 frozen
+- 提供 review / alignment / user confirmation 的审计链
+- 作为后续 invalidation 或 reopen 时的回看依据
 
 ## Freeze 的最小门槛
 
@@ -69,6 +123,11 @@
 - 关键 review findings 已吸收进 spec、转化为约束，或被明确拒绝并记录
 - `open_questions` 已清空、关闭，或转化为明确的 `assumptions`
 - 当前 parent task 的 Ralph task 结构已经足够支撑执行
+
+补充原则：
+
+- freeze 的直接产物是新的 versioned task spec
+- 未满足 freeze 门槛前，不得产生新的 frozen spec 版本
 
 ## Parent Task / Ralph Task / Artifact 的分工
 
@@ -119,6 +178,24 @@
 - `frozen_spec_path`
 - `spec_invalidated_reason`
 - `resolution_scope`
+
+## Runtime State 的写入契约
+
+当前采用 supervisor-only runtime state 更新原则。
+
+规则：
+
+- 只有 supervisor 可以写 `runtime state`
+- worker 不直接修改 runtime state，只写实现产物和执行报告
+- validator 不直接修改 runtime state，只写 validator report
+- resolution agent 不直接修改 runtime state，只写 resolution report
+- review / alignment sidecar 不直接修改 runtime state，只写 artifact
+
+顺序要求：
+
+- freeze 时先写新的 versioned task spec
+- 确认 spec 文件落盘后，再更新 `runtime state`
+- runtime state 不得先于 spec 文件指向一个不存在的版本
 
 ## 继承规则
 
@@ -206,6 +283,47 @@
 - `invalidated -> draft`
   - 基于新认识重新起草
 
+## Supervisor 状态更新契约
+
+### Freeze
+
+supervisor 在 freeze 时：
+
+1. 收集 review / alignment artifact 和用户确认结果
+2. 生成新的 `vNNNN.json`
+3. 原子更新 runtime state：
+   - `spec_status = frozen`
+   - `spec_version = N`
+   - `frozen_spec_path = ...`
+   - 清空 `spec_invalidated_reason`
+
+### Reopen Alignment
+
+当执行中发现 `spec ambiguity` 或 `plan flaw`，但尚未 invalidation 时：
+
+- `spec_status = alignment_pending`
+- 保留当前 `spec_version`
+- 保留当前 `frozen_spec_path`
+- 停止继续消费当前版本结果用于新的正式执行
+
+### Invalidation
+
+当 validator / resolution 明确给出 invalidation 时：
+
+- `spec_status = invalidated`
+- `spec_invalidated_reason = ...`
+- 停止消费当前版本结果
+
+### Resolution
+
+仅在进入 resolution lane 时设置：
+
+- `resolution_scope = execution | spec`
+
+resolution 结束后：
+
+- 清空 `resolution_scope`
+
 ## 事件归属
 
 ### 更接近 execution 的事件
@@ -236,6 +354,7 @@
 
 - `spec_version` 不匹配的报告不得直接驱动 commit、进入下一个 Ralph task 或 merge
 - 旧版本报告最多只能作为参考材料
+- supervisor 在消费任何 report 前，必须先比对 `report.spec_version` 与 `runtime state.spec_version`
 
 ## Resolution Scope
 

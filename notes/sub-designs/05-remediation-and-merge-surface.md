@@ -102,6 +102,95 @@
 
 - `resolution_scope = execution | spec`
 
+## 最小 Report 契约
+
+当前只定义 supervisor 真正需要消费的最小 report 结构。
+
+### Validator Report
+
+最小字段：
+
+- `report_kind = validator`
+- `task_id`
+- `ralph_task_id`
+- `spec_version`
+- `outcome`
+- `summary`
+- `recommended_route`
+- `evidence_paths`
+- `gates_run`
+
+条件字段：
+
+- `failure_scope`
+  - 仅 `review_failed` 时需要
+  - 值为 `local | structural`
+- `missing_evidence`
+  - 仅 `inconclusive` 时需要
+- `failed_review_items`
+  - 仅 `review_failed` 时需要
+- `triggered_rejections`
+  - 仅 `invalidated` 时需要
+
+用途：
+
+- 直接驱动 route 选择
+- 不承担长篇解释责任
+- 长解释默认保留在单独 artifact 中
+
+### Resolution Report
+
+最小字段：
+
+- `report_kind = resolution`
+- `task_id`
+- `spec_version`
+- `resolution_scope`
+- `resolution_case_id`
+- `attempt_index`
+- `outcome`
+- `summary`
+- `recommended_route`
+- `proposed_actions`
+- `remaining_blockers`
+
+补充规则：
+
+- 当 `resolution_scope = spec` 时，可以附带 `proposed_spec_changes_path`
+- spec 变更建议不直接内嵌在 resolution report 正文中
+
+## Outcome 的消费规则
+
+### `passed`
+
+- 允许进入当前 Ralph task 的完成路径
+- 不阻止 formal commit
+- 不阻止进入下一个 Ralph task
+- 不阻止 merge
+
+### `inconclusive`
+
+- 阻止 formal commit
+- 阻止进入下一个 Ralph task
+- 阻止 merge
+- 默认优先补证据，而不是改实现
+
+### `review_failed`
+
+- 阻止 formal commit
+- 阻止进入下一个 Ralph task
+- 阻止 merge
+- `local` 默认走当前 worktree remediation
+- `structural` 默认进入 `resolution`，必要时回 `alignment` 或 `Plan Review`
+
+### `invalidated`
+
+- 立即停止消费当前结果
+- 阻止 formal commit
+- 阻止进入下一个 Ralph task
+- 阻止 merge
+- 默认要求重新规划，必要时 fresh worktree
+
 ## File Class / Merge Surface
 
 当前 skill 已有：

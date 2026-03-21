@@ -165,6 +165,105 @@
 - `task_spec.json`
 - `validation_report.json`
 
+## 最小 Prompt 注入策略
+
+当前采用：
+
+- path-first
+- slice-first
+- role-minimal
+
+原则：
+
+- prompt 默认传路径和最小切片，不重复内嵌大段正文
+- 每类 agent 只读取完成自己职责所需的最小输入
+- 详细 review 过程、长 rationale 和全量历史默认保留在 artifact 中
+
+### Worker Prompt
+
+默认只注入：
+
+- `task_id`
+- `ralph_task_id`
+- `spec_version`
+- `frozen_spec_path`
+- 当前 Ralph task 的最小执行切片
+- 当前生效的父级红线摘要
+  - `rejection_criteria`
+  - `non_goals`
+  - 局部相关的 `acceptance_criteria`
+  - 局部相关的 `evidence_required`
+- `allowed_write_roots`
+- 上一次尝试的短摘要
+- 当前应写入的 report path
+
+默认不注入：
+
+- 全量 review 过程
+- 全量 risk register
+- 全量历史报告
+- 与当前 Ralph task 无关的 criteria
+
+### Validator Prompt
+
+默认只注入：
+
+- `task_id`
+- `ralph_task_id`
+- `spec_version`
+- `frozen_spec_path`
+- 本次待验证产物路径
+- 当前 effective criteria slice
+- required review items
+- mandatory evidence list
+- file class 摘要
+- validator report 输出路径
+
+默认不注入：
+
+- 全量 plan
+- 全量父级 spec 正文
+- advisory review item 的长解释
+
+只有在 `risk_level = high` 或 `tripwire_sensitive = true` 时，才默认展开更多审查上下文。
+
+### Supervisor Prompt
+
+默认只注入：
+
+- 当前 runtime snapshot 的短摘要
+- 最新 report 的结构化摘要
+- `spec_status`
+- `spec_version`
+- `resolution_scope`
+- `file_class`
+- 当前候选 route
+- 是否卡在 user gate
+
+默认不注入：
+
+- 源码细节
+- 全量 spec 正文
+- 全量 reviewer prose
+
+supervisor 只有在需要做冻结、路由或升级判断时，才进一步读取更深的 artifact。
+
+### Sidecar Review / Alignment Prompt
+
+默认只注入：
+
+- 相关 plan 切片
+- 1 个 `professional role`
+- 1 个 `functional role`
+- 必要的上游 artifact 摘要
+- 明确的输出契约
+
+不建议：
+
+- 把整份 plan 和全部讨论历史重复喂给 sidecar
+- 给 sidecar 同时加载多个角色包
+- 让 sidecar 直接承担控制平面决策
+
 ## Control Plane Policy 与 Local Planning Policy
 
 系统分两层：
