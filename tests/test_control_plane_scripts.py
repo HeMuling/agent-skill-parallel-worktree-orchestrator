@@ -463,12 +463,65 @@ class ConfirmationScriptTests(unittest.TestCase):
             self.assertTrue(request_md.exists())
             self.assertEqual(packet["artifact_kind"], "manifest_review_request")
             self.assertEqual(packet["items"][0]["field_path"], "model")
+            self.assertEqual(packet["description"], "Confirm whether the orchestrator should continue with the current/default manifest settings and task setup.")
+            self.assertEqual(packet["task_plan"][0]["task_id"], "task-1")
             self.assertEqual(rendered_state["last_manifest_review_request_json_path"], str(request_json))
             self.assertEqual(rendered_state["last_manifest_review_request_md_path"], str(request_md))
             self.assertEqual(rendered_state["last_manifest_review_request_fingerprint"], rendered["fingerprint"])
+            self.assertTrue(rendered_state["manifest_review"]["emitted"])
+            self.assertEqual(rendered_state["manifest_review"]["resolution"], "pending")
+            self.assertFalse(rendered_state["manifest_review"]["window_closed"])
             self.assertFalse(updated_state["manifest_review_required"])
+            self.assertEqual(updated_state["manifest_review"]["resolution"], "explicit_continue")
+            self.assertTrue(updated_state["manifest_review"]["window_closed"])
             self.assertEqual(updated_state["manifest_review_confirmation_note"], "reviewed defaults")
             self.assertEqual(confirmed["confirmation_source"], "operator-session")
+
+    def test_confirm_manifest_review_supports_default_continue_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+
+            write_json(manifest, {"project": "demo", "workdir": str(tmp), "tasks": []})
+            write_json(
+                state,
+                {
+                    "manifest_review_required": True,
+                    "manifest_review": {
+                        "emitted": True,
+                        "resolution": "pending",
+                        "window_closed": False,
+                        "request_json_path": str(tmp / "reports" / "operator" / "manifest_review.json"),
+                        "request_md_path": str(tmp / "prompts" / "operator" / "manifest_review.md"),
+                        "fingerprint": "abc123",
+                        "emitted_at": "2026-03-22T00:00:00Z",
+                        "resolved_at": "",
+                        "confirmation_source": "",
+                        "confirmation_note": "",
+                    },
+                },
+            )
+
+            result = run_script(
+                "confirm_manifest_review.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--resolution",
+                "default_continue",
+                "--source",
+                "runtime-default",
+            )
+
+            updated_state = json.loads(state.read_text(encoding="utf-8"))
+
+        self.assertFalse(updated_state["manifest_review_required"])
+        self.assertEqual(updated_state["manifest_review"]["resolution"], "default_continue")
+        self.assertTrue(updated_state["manifest_review"]["window_closed"])
+        self.assertEqual(updated_state["manifest_review_confirmation_source"], "runtime-default")
+        self.assertEqual(result["resolution"], "default_continue")
 
     def test_render_confirmation_request_updates_task_state_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -723,7 +776,7 @@ class StatusSnapshotScriptTests(unittest.TestCase):
         self.assertEqual(gate["request_json_path"], rendered["json_path"])
         self.assertEqual(gate["request_md_path"], rendered["md_path"])
 
-    def test_status_snapshot_lists_operator_gates(self) -> None:
+    def test_status_snapshot_hides_downstream_gates_while_manifest_review_pending(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             manifest = tmp / "manifest.json"
@@ -742,8 +795,90 @@ class StatusSnapshotScriptTests(unittest.TestCase):
                 state,
                 {
                     "manifest_review_required": True,
-                    "last_manifest_review_request_json_path": str(tmp / "reports" / "operator" / "manifest_review.json"),
-                    "last_manifest_review_request_md_path": str(tmp / "prompts" / "operator" / "manifest_review.md"),
+                    "manifest_review": {
+                        "emitted": True,
+                        "resolution": "pending",
+                        "window_closed": False,
+                        "request_json_path": str(tmp / "reports" / "operator" / "manifest_review.json"),
+                        "request_md_path": str(tmp / "prompts" / "operator" / "manifest_review.md"),
+                        "fingerprint": "abc123",
+                        "emitted_at": "2026-03-22T00:00:00Z",
+                        "resolved_at": "",
+                        "confirmation_source": "",
+                        "confirmation_note": "",
+                    },
+                    "tasks": {
+                        "task-1": {
+                            "status": "blocked",
+                            "spec_status": "frozen",
+                            "spec_version": "v0001",
+                            "confirmation_required": True,
+                            "last_confirmation_request_json_path": str(
+                                tmp / "reports" / "task-1" / "confirmation_request.json"
+                            ),
+                            "last_confirmation_request_md_path": str(
+                                tmp / "prompts" / "task-1" / "confirmation_request.md"
+                            ),
+                            "direction_change_confirmation_required": True,
+                            "last_direction_change_request_json_path": str(
+                                tmp / "reports" / "task-1" / "direction_change_request.json"
+                            ),
+                            "last_direction_change_request_md_path": str(
+                                tmp / "prompts" / "task-1" / "direction_change_request.md"
+                            ),
+                        }
+                    },
+                },
+            )
+
+            run_script(
+                "render_status_snapshot.py",
+                "--manifest",
+                manifest,
+                "--state",
+                state,
+                "--json-out",
+                json_out,
+                "--md-out",
+                md_out,
+                parse_json=False,
+            )
+            snapshot = json.loads(json_out.read_text(encoding="utf-8"))
+
+        self.assertEqual([gate["kind"] for gate in snapshot["operator_gates"]], ["manifest_review"])
+
+    def test_status_snapshot_lists_operator_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            manifest = tmp / "manifest.json"
+            state = tmp / "runtime-state.json"
+            json_out = tmp / "status_snapshot.json"
+            md_out = tmp / "status_snapshot.md"
+
+            write_json(
+                manifest,
+                {
+                    "project": "demo",
+                    "tasks": [{"id": "task-1", "title": "Task 1", "ralph_tasks": []}],
+                },
+            )
+            write_json(
+                state,
+                {
+                    "manifest_review_required": False,
+                    "manifest_review_completed_at": "2026-03-22T00:00:00Z",
+                    "manifest_review": {
+                        "emitted": True,
+                        "resolution": "default_continue",
+                        "window_closed": True,
+                        "request_json_path": str(tmp / "reports" / "operator" / "manifest_review.json"),
+                        "request_md_path": str(tmp / "prompts" / "operator" / "manifest_review.md"),
+                        "fingerprint": "abc123",
+                        "emitted_at": "2026-03-22T00:00:00Z",
+                        "resolved_at": "2026-03-22T00:00:10Z",
+                        "confirmation_source": "runtime-default",
+                        "confirmation_note": "",
+                    },
                     "tasks": {
                         "task-1": {
                             "status": "blocked",
@@ -791,15 +926,14 @@ class StatusSnapshotScriptTests(unittest.TestCase):
             markdown = md_out.read_text(encoding="utf-8")
 
         gate_kinds = [gate["kind"] for gate in snapshot["operator_gates"]]
-        self.assertIn("manifest_review", gate_kinds)
         self.assertIn("spec_confirmation", gate_kinds)
         self.assertIn("direction_change", gate_kinds)
         self.assertEqual(
-            snapshot["operator_gates"][1]["request_json_path"],
+            snapshot["operator_gates"][0]["request_json_path"],
             str(tmp / "reports" / "task-1" / "confirmation_request.json"),
         )
         self.assertEqual(
-            snapshot["operator_gates"][2]["request_json_path"],
+            snapshot["operator_gates"][1]["request_json_path"],
             str(tmp / "reports" / "task-1" / "direction_change_request.json"),
         )
         self.assertIn("Operator Gates", markdown)

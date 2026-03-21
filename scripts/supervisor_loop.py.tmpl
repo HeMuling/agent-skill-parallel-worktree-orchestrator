@@ -855,8 +855,24 @@ def _sync_spec_confirmation_state(manifest: dict, state: dict, task_id: str) -> 
         task_state["confirmation_reason"] = "initial_frozen_spec"
 
 
+def _manifest_review_state(state: dict) -> dict:
+    review = state.setdefault("manifest_review", {})
+    review.setdefault("emitted", False)
+    review.setdefault("resolution", "pending" if bool(state.get("manifest_review_required", True)) else "explicit_continue")
+    review.setdefault("window_closed", not bool(state.get("manifest_review_required", True)))
+    review.setdefault("request_json_path", str(state.get("last_manifest_review_request_json_path") or ""))
+    review.setdefault("request_md_path", str(state.get("last_manifest_review_request_md_path") or ""))
+    review.setdefault("fingerprint", str(state.get("last_manifest_review_request_fingerprint") or ""))
+    review.setdefault("emitted_at", "")
+    review.setdefault("resolved_at", str(state.get("manifest_review_completed_at") or ""))
+    review.setdefault("confirmation_source", str(state.get("manifest_review_confirmation_source") or ""))
+    review.setdefault("confirmation_note", str(state.get("manifest_review_confirmation_note") or ""))
+    return review
+
+
 def _manifest_review_pending(state: dict) -> bool:
-    return bool(state.get("manifest_review_required"))
+    review = _manifest_review_state(state)
+    return bool(state.get("manifest_review_required")) and str(review.get("resolution") or "pending") == "pending"
 
 
 def _manifest_review_items_from_manifest(manifest: dict) -> list[dict]:
@@ -941,6 +957,48 @@ def _refresh_manifest_review_request(manifest: dict, state: dict) -> None:
     state["last_manifest_review_request_fingerprint"] = str(
         result.get("fingerprint") or state.get("last_manifest_review_request_fingerprint") or ""
     )
+    review = _manifest_review_state(state)
+    review["emitted"] = True
+    review["resolution"] = str(result.get("resolution") or review.get("resolution") or "pending")
+    review["window_closed"] = bool(result.get("window_closed")) if "window_closed" in result else bool(review.get("window_closed"))
+    review["request_json_path"] = str(result.get("json_path") or review.get("request_json_path") or "")
+    review["request_md_path"] = str(result.get("md_path") or review.get("request_md_path") or "")
+    review["fingerprint"] = str(result.get("fingerprint") or review.get("fingerprint") or "")
+    review["emitted_at"] = str(result.get("emitted_at") or review.get("emitted_at") or "")
+
+
+def _resolve_manifest_review(
+    manifest: dict,
+    state: dict,
+    *,
+    resolution: str,
+    source: str,
+    note: str = "",
+) -> bool:
+    save_state(state)
+    command = [
+        "python3",
+        str(SCRIPTS_DIR / "confirm_manifest_review.py"),
+        "--manifest",
+        str(MANIFEST_PATH),
+        "--state",
+        str(STATE_PATH),
+        "--resolution",
+        resolution,
+        "--source",
+        source,
+    ]
+    if note:
+        command.extend(["--note", note])
+    try:
+        _run_json(command)
+    except subprocess.CalledProcessError as exc:
+        state["supervisor_notes"] = exc.stderr.strip() or exc.stdout.strip() or "Failed to resolve manifest review"
+        return False
+    refreshed = load_state()
+    state.clear()
+    state.update(refreshed)
+    return True
 
 
 def _confirmation_gate_summary(task_state: dict) -> str:
@@ -3290,6 +3348,15 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
     state.setdefault("last_manifest_review_request_json_path", "")
     state.setdefault("last_manifest_review_request_md_path", "")
     state.setdefault("last_manifest_review_request_fingerprint", "")
+    review = _manifest_review_state(state)
+    review["request_json_path"] = str(state.get("last_manifest_review_request_json_path") or review.get("request_json_path") or "")
+    review["request_md_path"] = str(state.get("last_manifest_review_request_md_path") or review.get("request_md_path") or "")
+    review["fingerprint"] = str(state.get("last_manifest_review_request_fingerprint") or review.get("fingerprint") or "")
+    review["resolved_at"] = str(state.get("manifest_review_completed_at") or review.get("resolved_at") or "")
+    review["confirmation_source"] = str(
+        state.get("manifest_review_confirmation_source") or review.get("confirmation_source") or ""
+    )
+    review["confirmation_note"] = str(state.get("manifest_review_confirmation_note") or review.get("confirmation_note") or "")
     if not state.get("manifest_review_items"):
         state["manifest_review_items"] = _manifest_review_items_from_manifest(manifest)
     if not state.get("manifest_review_notes"):
@@ -3414,7 +3481,20 @@ def heartbeat(manifest: dict, state: dict) -> None:
     ensure_state_defaults(manifest, state)
     _refresh_repo_root_dirty(state)
     ensure_supervisor_session(manifest, state)
-    _refresh_manifest_review_request(manifest, state)
+    if _manifest_review_pending(state):
+        review = _manifest_review_state(state)
+        if not bool(review.get("emitted")):
+            _refresh_manifest_review_request(manifest, state)
+            return
+        if not bool(review.get("window_closed")):
+            if not _resolve_manifest_review(
+                manifest,
+                state,
+                resolution="default_continue",
+                source="runtime-default",
+                note="continued with current/default plan after review emission",
+            ):
+                return
     if _manifest_review_pending(state):
         return
     for task in manifest.get("tasks", []):

@@ -116,6 +116,7 @@ Goal:
 Do:
 - use `.orchestrator/scripts/render_manifest_review.py` and `.orchestrator/scripts/confirm_manifest_review.py` when the runtime indicates review is required;
 - treat `manifest_review` as the user-facing review-and-override step for the current manifest settings and task setup;
+- use the `Decision` block in the rendered packet as the stable operator-facing format: `Description` plus `Plan`;
 - if `manifest_review` changes `.orchestrator/manifest.json`, run `.orchestrator/scripts/validate_manifest.py` again before continuing;
 - only after the review step is resolved should normal runtime flow begin.
 
@@ -150,7 +151,9 @@ Refs:
 Every supervisor heartbeat should do work in this order:
 
 1. Ensure state defaults, repo-root cleanliness, and the supervisor session.
-2. Refresh `manifest_review` state and stop immediately if `manifest_review_required=true`.
+2. Reconcile `manifest_review` state:
+   - if review is required and not yet emitted, render it and stop for this heartbeat;
+   - if review is still pending on the next control step, resolve it as `default_continue`;
 3. For each task:
    - sync frozen-spec confirmation state and task artifacts;
    - refresh dependency-driven status;
@@ -173,7 +176,8 @@ Refs:
 Use this mapping before dispatching any prompt:
 
 - if `manifest_review_required=true`:
-  - stop normal runtime work and handle `manifest_review` in the top-top operator session;
+  - treat `manifest_review` as the current pre-runtime review window;
+  - while `manifest_review.resolution=pending`, do not expose downstream task gates as the primary operator action;
   - ref: [`references/operator-human-gates.md`](references/operator-human-gates.md)
 - if `confirmation_required=true`:
   - stop the blocked task and handle frozen-spec confirmation;
@@ -267,7 +271,8 @@ Human gates always short-circuit normal task flow.
     - `.orchestrator/prompts/operator/manifest_review.md`
     - `.orchestrator/reports/operator/manifest_review.json`
   - apply with:
-    - `.orchestrator/scripts/confirm_manifest_review.py`
+    - `.orchestrator/scripts/confirm_manifest_review.py --resolution explicit_continue`
+    - `.orchestrator/scripts/confirm_manifest_review.py --resolution default_continue`
   - ref:
     - [`references/operator-human-gates.md`](references/operator-human-gates.md)
 - frozen-spec confirmation:
@@ -287,7 +292,9 @@ Human gates always short-circuit normal task flow.
   - ref:
     - [`references/operator-human-gates.md`](references/operator-human-gates.md)
 
-When the user has not given a clear answer, keep the task blocked.
+When the user has not given a clear answer:
+- `manifest_review` falls back to `default_continue`
+- runtime gates still keep the task blocked
 
 ### Phase 10: Merge and Cleanup
 
@@ -313,6 +320,8 @@ Interpret runtime state on these axes:
 
 - Operator gates:
   - `manifest_review_required`
+  - `manifest_review.resolution`
+  - `manifest_review.window_closed`
   - `confirmation_required`
   - `direction_change_confirmation_required`
 - Spec axis:
@@ -364,7 +373,7 @@ Prompt artifacts tell the lane what to do next. JSON reports and runtime state r
 
 ## If Blocked, Check in This Order
 
-1. `manifest_review_required`
+1. `manifest_review_required` and `manifest_review.resolution`
 2. `confirmation_required`
 3. `direction_change_confirmation_required`
 4. `repo_root_dirty`

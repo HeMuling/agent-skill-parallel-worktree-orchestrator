@@ -246,6 +246,7 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
 
 
 def _initial_state(manifest: dict, runtime_root: Path, manifest_review: dict) -> dict:
+    review_required = bool(manifest_review.get("required", True))
     return {
         "project": manifest["project"],
         "runtime_root": str(runtime_root),
@@ -253,7 +254,7 @@ def _initial_state(manifest: dict, runtime_root: Path, manifest_review: dict) ->
         "supervisor_session": "orch-supervisor",
         "repo_root_dirty": False,
         "supervisor_notes": "",
-        "manifest_review_required": bool(manifest_review.get("required", True)),
+        "manifest_review_required": review_required,
         "manifest_review_items": manifest_review.get("items") or [],
         "manifest_review_notes": manifest_review.get("notes") or [],
         "manifest_review_completed_at": "",
@@ -262,6 +263,18 @@ def _initial_state(manifest: dict, runtime_root: Path, manifest_review: dict) ->
         "last_manifest_review_request_json_path": "",
         "last_manifest_review_request_md_path": "",
         "last_manifest_review_request_fingerprint": "",
+        "manifest_review": {
+            "emitted": False,
+            "resolution": "pending" if review_required else "explicit_continue",
+            "window_closed": not review_required,
+            "request_json_path": "",
+            "request_md_path": "",
+            "fingerprint": "",
+            "emitted_at": "",
+            "resolved_at": "",
+            "confirmation_source": "",
+            "confirmation_note": "",
+        },
         "tasks": {
             task["id"]: _initial_task_state(task, runtime_root) for task in manifest.get("tasks", [])
         },

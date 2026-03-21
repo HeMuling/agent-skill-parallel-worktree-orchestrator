@@ -19,7 +19,7 @@ Before continuing normal orchestrator discussion, the top-top session must first
 
 Priority order:
 
-1. unresolved `manifest_review` before bootstrap
+1. unresolved `manifest_review` review window before the first real worker launch
 2. `confirmation_required = true`
 3. `direction_change_confirmation_required = true`
 
@@ -29,9 +29,11 @@ If any of these are active, ask the user first. Do not continue as if the run ca
 
 ### When to do it
 
-Run one `manifest_review` after editing `.orchestrator/manifest.json` and before the first real worker launch.
+Run one `manifest_review` after bootstrap and before the first real worker launch.
 
-`validate_manifest.py` is necessary, but it is not enough. Schema validity does not mean the user has approved behavior-sensitive settings.
+`validate_manifest.py` is necessary, but it is not enough. Schema validity does not mean the user has seen the current/default manifest settings and task setup.
+
+`manifest_review` is the pre-runtime review-and-override window for the current local plan. It is not a parent task, Ralph task, or runtime repair gate.
 
 ### What to review
 
@@ -42,49 +44,73 @@ At minimum:
 - `reasoning_effort`
 - `supervisor.max_parallel_tasks`
 - `supervisor.allow_manual_review`
+- task boundaries and titles
+- task `dependsOn`
+- Ralph-task counts
+- task `risk_level`
+- task `tripwire_sensitive`
 
 Also review these when they are ambiguous, default-derived, or likely to change control behavior:
 
 - `file_classes`
 - `merge_policy`
 - `repair_policy`
-- task `risk_level`
-- task `tripwire_sensitive`
 
 ### How to ask
 
-Use a concise operator format:
+Use a concise operator format with a stable `Decision` block:
 
-- which parameters need a decision
-- why they matter to orchestration behavior
-- the recommended value
-- what happens if the user does not answer
+- `Description`: what the user is confirming right now
+- `Plan`: the current/default manifest settings and task setup that will be used
 
-For `manifest_review`, the default fallback is conservative:
+The top-top session may summarize the plan in its own words, but it must not invent a different review structure or timing rule.
 
-- do not start the orchestrator until the ambiguous behavior-sensitive settings are resolved
+For `manifest_review`, the default fallback is:
+
+- if the user explicitly approves, resolve as `explicit_continue`
+- if the user says to use the default/current plan, resolve as `default_continue`
+- if the user does not reply during the review window, the run continues with the current/default plan and the review resolves as `default_continue`
 
 ### What not to do
 
 - Do not silently keep ambiguous values just because the manifest validates.
 - Do not re-ask for values that are already explicit and clearly user-chosen.
+- Do not treat `default_continue` as if it were the same thing as explicit human approval.
+- Do not retroactively reopen `manifest_review` after the review window has already closed. Later changes are new change requests.
 
 ### Runtime artifacts
 
-The minimal runtime now materializes a repo-local manifest-review packet:
+The runtime materializes a repo-local manifest-review packet:
 
 - `.orchestrator/prompts/operator/manifest_review.md`
 - `.orchestrator/reports/operator/manifest_review.json`
+- `.orchestrator/runtime-state.json`
 
-Apply the user's approval with:
+Runtime state tracks the review window under `manifest_review`:
+
+- `emitted`
+- `resolution = pending | explicit_continue | default_continue`
+- `window_closed`
+
+Apply an explicit user approval with:
 
 ```bash
 python3 .orchestrator/scripts/confirm_manifest_review.py \
   --manifest .orchestrator/manifest.json \
-  --state .orchestrator/runtime-state.json
+  --state .orchestrator/runtime-state.json \
+  --resolution explicit_continue
 ```
 
-`status_snapshot` also exposes this under `operator_gates`, so the top-top session has one stable place to look for pending operator review.
+Resolve it to the current/default plan with:
+
+```bash
+python3 .orchestrator/scripts/confirm_manifest_review.py \
+  --manifest .orchestrator/manifest.json \
+  --state .orchestrator/runtime-state.json \
+  --resolution default_continue
+```
+
+`status_snapshot` exposes this under `operator_gates`. While `manifest_review.resolution = pending`, downstream task gates are not the primary operator action.
 
 ## 2. Runtime Human Gates
 
@@ -144,17 +170,19 @@ Each time the user returns to the top-top session to continue the run:
 1. Determine whether the run is pre-bootstrap or already has runtime state.
 2. If pre-bootstrap:
    - validate the manifest
-   - complete `manifest_review`
-   - if `manifest_review` changes the manifest, validate it again
+   - bootstrap the repo-local runtime
 3. If runtime exists:
    - read the latest status snapshot
+   - check whether `manifest_review_required = true`
+   - if `manifest_review.resolution = pending`, handle the current review window first
+   - if `manifest_review` changes the manifest, validate it again before continuing
    - check for `confirmation_required`
    - check for `direction_change_confirmation_required`
 4. If a gate is active:
    - stop normal orchestration narration
    - explain the gate
-   - ask the user for approval or hold
-5. Only resume normal orchestration after the gate is resolved or the user explicitly chooses to keep discussing while blocked.
+   - ask the user for approval, default-continue, or hold as appropriate for that gate
+5. Only resume normal orchestration after the gate is resolved.
 
 ## Suggested Prompt Shape
 
@@ -167,15 +195,15 @@ When asking the user, always include:
 
 For example:
 
-- `manifest_review`: "These manifest settings will change how aggressively the orchestrator runs. I recommend X. If you do not want to decide yet, I will hold bootstrap."
+- `manifest_review`: "I have prepared the current/default manifest settings and task setup for this run. Review the `Description` and `Plan`. If you want this exact plan, I can continue. If you do not reply during this review window, the run will continue with the current/default plan."
 - `spec_confirmation`: "Task `<task-id>` has a frozen spec waiting for approval. If you do not approve it, execution remains blocked."
 - `direction_change`: "Task `<task-id>` is blocked on a queued direction change: `<action>`. If you do not approve it, the task remains blocked."
 
 ## Defaults
 
-- No answer means no progress.
+- For `manifest_review`, no answer during the review window resolves as `default_continue`.
 - For runtime gates, the task stays blocked.
-- For manifest review, bootstrap should not continue through ambiguous behavior-sensitive choices.
+- After `manifest_review.window_closed = true`, later feedback no longer rewrites that review. Treat later changes as new change requests.
 
 ## Non-Goals
 

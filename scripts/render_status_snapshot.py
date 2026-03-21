@@ -20,6 +20,21 @@ def _load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _manifest_review_state(state: dict) -> dict:
+    review = dict(state.get("manifest_review") or {})
+    review.setdefault("emitted", False)
+    review.setdefault("resolution", "pending" if bool(state.get("manifest_review_required", True)) else "explicit_continue")
+    review.setdefault("window_closed", not bool(state.get("manifest_review_required", True)))
+    review.setdefault("request_json_path", str(state.get("last_manifest_review_request_json_path") or ""))
+    review.setdefault("request_md_path", str(state.get("last_manifest_review_request_md_path") or ""))
+    review.setdefault("fingerprint", str(state.get("last_manifest_review_request_fingerprint") or ""))
+    review.setdefault("emitted_at", "")
+    review.setdefault("resolved_at", str(state.get("manifest_review_completed_at") or ""))
+    review.setdefault("confirmation_source", str(state.get("manifest_review_confirmation_source") or ""))
+    review.setdefault("confirmation_note", str(state.get("manifest_review_confirmation_note") or ""))
+    return review
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -69,16 +84,19 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
 
 def _operator_gates(state: dict, items: list[dict]) -> list[dict]:
     gates: list[dict] = []
+    review = _manifest_review_state(state)
     if bool(state.get("manifest_review_required")):
         gates.append(
             {
                 "kind": "manifest_review",
                 "scope": "runtime",
-                "summary": "Manifest review must be confirmed before the first real run",
-                "request_md_path": str(state.get("last_manifest_review_request_md_path") or ""),
-                "request_json_path": str(state.get("last_manifest_review_request_json_path") or ""),
+                "summary": "Manifest review is the current pre-runtime user checkpoint",
+                "request_md_path": str(review.get("request_md_path") or ""),
+                "request_json_path": str(review.get("request_json_path") or ""),
             }
         )
+        if str(review.get("resolution") or "pending") == "pending":
+            return gates
     for item in items:
         if item.get("confirmation_required"):
             gates.append(
@@ -203,6 +221,7 @@ def main() -> None:
         "counts": dict(counts),
         "manifest_review_required": bool(state.get("manifest_review_required")),
         "manifest_review_completed_at": str(state.get("manifest_review_completed_at") or ""),
+        "manifest_review": _manifest_review_state(state),
         "operator_gates": _operator_gates(state, items),
         "active_tasks": [item for item in items if item["status"] in ACTIVE_STATUSES],
         "attention_tasks": [item for item in items if item["status"] in ATTENTION_STATUSES],
