@@ -130,6 +130,16 @@ The Ralph task report JSON must include:
 - `needs_shared_fix`
 - `supervisor_updates`
 
+If you also write the parent task report, that JSON must include:
+
+- `report_kind`
+- `task_id`
+- `spec_version`
+- `ready_to_merge`
+- `summary`
+- `completed_ralph_tasks`
+- `ralph_commits`
+
 If and only if the Ralph task is complete and validated, create exactly one
 formal commit for it.
 

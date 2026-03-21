@@ -187,6 +187,7 @@ Scripts in [`scripts/`](scripts/) provide:
 
 - [`bootstrap_runtime.py`](scripts/bootstrap_runtime.py): create the standard `.orchestrator/` runtime root, materialize local scripts/templates, render `supervisor_loop.py`, and initialize `runtime-state.json`.
 - [`validate_manifest.py`](scripts/validate_manifest.py): validate parent-task, Ralph-task, file-class, merge-policy, and repair-policy structure.
+- [`validate_report.py`](scripts/validate_report.py): validate worker / parent / validator / repair / replay / resolution / supervisor JSON reports before the supervisor consumes them.
 - [`classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py): classify conflicted paths as Class A/B/C and recommend `auto_resolve_doc`, `semantic_replay`, `normal_merge`, or `defer_dirty_root`.
 - [`route_repair.py`](scripts/route_repair.py): choose the next repair action from task state, repair report, and repo-root cleanliness.
 - [`render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py): render a supervisor decision prompt and decision report path under `.orchestrator/prompts/supervisor/` and `.orchestrator/reports/supervisor/`.
@@ -225,7 +226,7 @@ This scaffolding covers runtime bootstrap and prompt materialization, but it doe
 8. On blocks, use [`scripts/classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py) and [`scripts/route_repair.py`](scripts/route_repair.py).
    - if a path would normally require `manual_review` but `supervisor.allow_manual_review=false`, route the task into the resolution channel instead of stopping for human review.
 9. When scheduler or merge routing needs AI judgment, render a supervisor prompt with [`scripts/render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py) and send it to the long-lived supervisor session.
-10. Refresh prompts and snapshots on supervisor heartbeats, merge only on a clean repo root, then inspect cleanup candidates with [`scripts/cleanup_runtime.py`](scripts/cleanup_runtime.py).
+10. Refresh prompts and snapshots on supervisor heartbeats, validate JSON reports before consuming them, merge only on a clean repo root, then inspect cleanup candidates with [`scripts/cleanup_runtime.py`](scripts/cleanup_runtime.py).
 
 Read [`references/template-usage.md`](references/template-usage.md) for the repo-local command sequence.
 

@@ -83,7 +83,7 @@ Parallel Worktree Orchestrator is a supervisor-first Codex skill for large, mult
 +-------------------------------------------------------------------+
 | - load manifest + runtime-state                                    |
 | - refresh rendered prompts and status snapshots                    |
-| - poll tmux sessions and consume JSON reports                      |
+| - poll tmux sessions, validate reports, then consume JSON          |
 | - enforce dependsOn and max_parallel_tasks                         |
 | - keep repo-root integration clean                                 |
 | - route retry / repair / semantic replay / resolution              |

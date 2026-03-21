@@ -55,6 +55,7 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 6. Launch workers from the materialized local runtime. Do not keep running the long-lived workflow from the original skill path. Use [`references/agent-invocation.md`](agent-invocation.md) for the standard `tmux + codex` launch and prompt-injection contract.
 7. On a block:
    - gather conflicted paths from `git merge-tree`, `git diff`, or an existing report;
+   - validate worker / parent / validator / repair / replay / resolution / supervisor JSON with `.orchestrator/scripts/validate_report.py` before consuming it into runtime state;
    - classify them with `.orchestrator/scripts/classify_merge_conflicts.py`;
    - route the next action with `.orchestrator/scripts/route_repair.py`.
    - if conflict classification or supervisor routing would become `manual_review` while `supervisor.allow_manual_review=false`, render and launch a resolution prompt instead.
@@ -106,3 +107,4 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 - Resolution reuses the parent task worktree; it does not create a separate resolution worktree.
 - If `route_repair.py` returns `defer`, clean the integration surface before trying to consume repair again.
 - Do not bypass `validate_manifest.py`; broken manifests cause ambiguous control behavior later.
+- Do not consume stale or schema-broken reports; `validate_report.py` should reject spec-version mismatches and missing required fields before they drive state transitions.

@@ -19,6 +19,7 @@ from validate_manifest import apply_manifest_defaults, validate_manifest
 SCRIPT_FILES = [
     "bootstrap_runtime.py",
     "validate_manifest.py",
+    "validate_report.py",
     "classify_merge_conflicts.py",
     "route_repair.py",
     "render_supervisor_prompt.py",
