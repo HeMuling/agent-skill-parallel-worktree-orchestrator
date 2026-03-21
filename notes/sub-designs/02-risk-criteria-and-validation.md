@@ -1,6 +1,6 @@
 # 子设计 02：风险、标准与验证
 
-> 状态：核心 contract 已实现；本文记录当前落地与剩余缺口。
+> 状态：核心 contract 已实现；本文记录当前落地与设计取舍。
 
 ## 目标
 
@@ -17,9 +17,10 @@
   - `high`: `plan-reviewer + red-team reviewer`，validator 覆盖全部 review dimensions
 - supervisor 在消费 `plan_review` 和 `validator` report 前，已经会检查这些风险派生出的必需 coverage。
 
-仍未完全落地：
+当前设计取舍：
 
-- “独立 reviewer” 目前还是 contract / prompt 级要求，不是独立 runtime lane。
+- “独立 reviewer” 目前保持为 contract / prompt 级要求，不新增独立 runtime lane。
+- 风险强度通过 required coverage、supporting roles 和 validator contract 体现，而不是通过新增 session 类型体现。
 
 ## 风险等级
 

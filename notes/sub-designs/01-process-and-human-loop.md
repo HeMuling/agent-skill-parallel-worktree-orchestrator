@@ -1,6 +1,6 @@
 # 子设计 01：流程与人工介入
 
-> 状态：核心流程已实现；本文记录当前落地与剩余缺口。
+> 状态：核心流程已实现；本文记录当前落地与交互取舍。
 
 ## 目标
 
@@ -14,9 +14,11 @@
 - `关口 A` 已落地为 frozen spec confirmation gate；未确认前 supervisor 不会派 execution prompt。
 - `关口 B` 已落地为 direction-change confirmation gate；`invalidated`、`reopen_draft`、`reopen_taskization`、`require_fresh_worktree` 等路径会先产出确认包，再等待用户放行。
 
-尚未完全闭环：
+当前交互面：
 
-- 用户确认仍然通过 repo-local `confirm_task_spec.py` / `confirm_direction_change.py` 完成，还没有更高层的 UI / conversation-native reply bridge。
+- 用户确认仍然通过 repo-local `confirm_task_spec.py` / `confirm_direction_change.py` 完成。
+- top-top session 的最小 operator protocol 已由 `06` 补充。
+- 当前设计接受“无额外 UI / bridge”的最小规则层方案，而不是把 conversation-native reply bridge 作为当前阶段前置条件。
 
 ## 四段流程
 

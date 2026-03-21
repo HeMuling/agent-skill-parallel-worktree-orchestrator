@@ -1,6 +1,6 @@
 # 子设计 04：Agent、角色与上下文
 
-> 状态：核心 role contract 已实现；本文记录当前落地与剩余缺口。
+> 状态：核心 role contract 已实现；本文记录当前落地与设计取舍。
 
 ## 目标
 
@@ -15,9 +15,10 @@
 - repo-stable `roles_root` 已由 bootstrap materialize，当前内置了 professional / functional 两组 role files。
 - `plan_review`、`criteria_alignment`、`taskization_draft`、`taskization_commit`、`worker`、`validator`、`repair`、`semantic_replay`、`resolution` 都已经有 stage-aware role profile。
 
-仍未完全落地：
+当前设计取舍：
 
-- 这里讨论的“是否值得分出独立 sidecar subagent”目前主要仍是 prompt / contract 级表达，不是新的 runtime lane 或自动 agent fan-out。
+- “是否值得分出独立 sidecar subagent”当前主要仍是 prompt / contract 级表达。
+- 当前设计不要求新增 runtime lane，也不要求自动 agent fan-out；supporting roles 先作为 prompt bundle 生效。
 
 ## 角色拆分
 

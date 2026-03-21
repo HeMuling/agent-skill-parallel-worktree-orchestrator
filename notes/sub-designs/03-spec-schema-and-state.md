@@ -1,6 +1,6 @@
 # 子设计 03：Spec、Schema 与状态
 
-> 状态：大部分已实现；本文记录当前 contract 与剩余缺口。
+> 状态：大部分已实现；本文记录当前 contract 与实现取舍。
 
 ## 目标
 
@@ -16,9 +16,10 @@
 - `draft -> alignment_pending -> frozen -> invalidated` 生命周期已接进 runtime；`reopen_draft`、`reopen_alignment`、`reopen_taskization` 和 `refreeze` 已可运行。
 - `taskization draft / taskization commit` 已拆成两层 first-class stage，不再共用单一 taskization lane。
 
-仍未完全落地：
+当前实现取舍：
 
-- 文中提到的“只有 spec 已冻结后，task 才能进入正式可执行 spec / manifest”目前在实现上表现为 `taskization_commit -> freeze_spec`，而不是额外再保留一层独立 manifest commit artifact。
+- “只有 spec 已冻结后，task 才能进入正式可执行 spec / manifest”当前在实现上采用 `taskization_commit -> freeze_spec`。
+- 当前设计不额外保留一层独立 manifest commit artifact，而是把 freeze 结果直接体现在 versioned spec 与 runtime state 指向上。
 
 ## 权威载体
 
