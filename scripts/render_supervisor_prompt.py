@@ -7,6 +7,8 @@ import argparse
 import json
 from pathlib import Path
 
+from spec_contract import load_effective_task_spec
+
 
 def _load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
@@ -69,6 +71,22 @@ def _format_structured(label: str, value: object, *, empty: str) -> str:
     return str(value)
 
 
+def _task_spec_summary(manifest: dict, task: dict | None, task_state: dict, runtime_root: Path) -> str:
+    if task is None:
+        return "- No task-scoped spec selected"
+    task_spec = load_effective_task_spec(task, task_state, runtime_root)
+    risk = task_spec.get("risk") or {}
+    lines = [
+        f"spec_status: {task_state.get('spec_status') or task_spec.get('spec_status') or 'unknown'}",
+        f"spec_version: {task_state.get('spec_version') or task_spec.get('spec_version') or 'unknown'}",
+        f"frozen_spec_path: {task_state.get('frozen_spec_path') or task_spec.get('_path') or 'none'}",
+        f"risk_level: {risk.get('risk_level') or 'unknown'}",
+        f"tripwire_sensitive: {bool(risk.get('tripwire_sensitive'))}",
+        f"last_validator_outcome: {task_state.get('last_validator_outcome') or 'unknown'}",
+    ]
+    return _bullet_list(lines)
+
+
 def _runtime_state_summary(state: dict, task_id: str | None) -> str:
     tasks = state.get("tasks", {})
     if task_id:
@@ -78,7 +96,8 @@ def _runtime_state_summary(state: dict, task_id: str | None) -> str:
             f"semantic_name: {task_state.get('semantic_name') or 'none'}",
             f"current_ralph_task: {task_state.get('current_ralph_task') or 'none'}",
             f"last_report_path: {task_state.get('last_report_path') or 'none'}",
-            f"current_prompt_path: {task_state.get('current_prompt_path') or 'none'}",
+            f"last_validator_report_path: {task_state.get('last_validator_report_path') or 'none'}",
+            f"resolution_scope: {task_state.get('resolution_scope') or 'execution'}",
             f"resolution_case_id: {task_state.get('resolution_case_id') or 'none'}",
             f"resolution_attempt_count: {task_state.get('resolution_attempt_count', 0)}",
             f"last_resolution_report_path: {task_state.get('last_resolution_report_path') or 'none'}",
@@ -173,6 +192,7 @@ def main() -> None:
         "background_context": _background_context(manifest, runtime_root, task),
         "supervisor_notes": _supervisor_notes(runtime_root, state),
         "runtime_state_summary": _runtime_state_summary(state, args.task_id),
+        "task_spec_summary": _task_spec_summary(manifest, task, task_state, runtime_root),
         "candidate_actions": _format_structured(
             "candidate_actions",
             candidate_actions,

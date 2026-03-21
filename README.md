@@ -1,6 +1,6 @@
 # Parallel Worktree Orchestrator
 
-Parallel Worktree Orchestrator is a supervisor-first Codex skill for large, multi-task builds that need more than "run several workers at once." It coordinates one worktree per parent task, serial Ralph tasks inside each worktree, dedicated repair and semantic replay channels for shared blockers, and a repo-local `.orchestrator/` runtime for prompts, reports, state, and cleanup.
+Parallel Worktree Orchestrator is a supervisor-first Codex skill for large, multi-task builds that need more than "run several workers at once." It coordinates one worktree per parent task, serial Ralph tasks inside each worktree, dedicated repair and semantic replay channels for shared blockers, versioned frozen task specs, and a repo-local `.orchestrator/` runtime for prompts, reports, state, and cleanup.
 
 ## What This Skill Is For
 
@@ -20,11 +20,13 @@ Parallel Worktree Orchestrator is a supervisor-first Codex skill for large, mult
 
 - `supervisor`: the control plane. It owns scheduling, report consumption, routing, repo-root cleanliness, and final integration decisions.
 - `parent task`: the orchestrator-visible task. Each parent task owns one dedicated worktree from start to finish.
+- `versioned task spec`: the execution contract for one parent task. Worker, validator, and resolution prompts consume the current frozen spec from `.orchestrator/specs/<task-id>/vNNNN.json`.
 - `Ralph task`: a serial execution unit inside a parent task worktree. Each Ralph task must finish `implement -> validate -> report -> one commit` before the next one begins.
+- `validator`: a functional role, not a new runtime lane. Validator prompts use the same task lane but emit `passed | inconclusive | review_failed | invalidated`.
 - `repair`: a dedicated path for shared blockers that should not be patched ad hoc in the parent task branch.
 - `semantic replay`: the recovery path for Class B shared infra or shared test conflicts that cannot be blindly auto-merged.
 - `resolution`: the fallback channel for unresolved cases when `manual_review` is disallowed. It reuses the parent task worktree but switches session, prompt, and report mode.
-- `.orchestrator/`: the repo-local runtime root. It holds the manifest, runtime state, prompts, reports, scripts, templates, logs, and naming registry used by the control plane.
+- `.orchestrator/`: the repo-local runtime root. It holds the manifest, runtime state, versioned specs, prompts, reports, scripts, templates, logs, and naming registry used by the control plane.
 
 ## Workflow Logic
 
@@ -46,7 +48,8 @@ Parallel Worktree Orchestrator is a supervisor-first Codex skill for large, mult
 +----------------------------------+
 | materialize the local runtime:   |
 | .orchestrator/{scripts,templates,|
-| prompts,reports,state,registry}  |
+| specs,prompts,reports,state,     |
+| registry}                        |
 +-----------------+----------------+
                   |
                   v
@@ -235,7 +238,7 @@ The shipped scripts use the Python standard library only. The runtime assumes th
 ## Repository Contents
 
 - [`SKILL.md`](./SKILL.md): the full operating contract, escalation policy, and workflow rules.
-- [`assets/`](./assets/): manifest and prompt templates shipped with the skill.
+- [`assets/`](./assets/): manifest, versioned-spec, freeze-artifact, and prompt templates shipped with the skill.
 - [`scripts/`](./scripts/): bootstrap, validation, rendering, routing, cleanup, and tmux session helpers.
 - [`references/`](./references/): focused documentation for plan decomposition, runtime usage, agent invocation, merge policy, and supervisor behavior.
 

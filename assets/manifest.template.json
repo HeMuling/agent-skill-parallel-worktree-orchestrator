@@ -1,7 +1,7 @@
 {
   "project": "<project-name>",
   "repo": "<owner/repo>",
-  "base_branch": "main",
+  "base_branch": "<required-base-branch>",
   "workdir": "</absolute/repo/.orchestrator>",
   "plan_source": {
     "path": "<repo>/docs/implementation-plan.md",
@@ -62,6 +62,42 @@
       "acceptance_criteria": [
         "<observable parent-task outcome>"
       ],
+      "rejection_criteria": [
+        "<hard red line that invalidates the result>"
+      ],
+      "review_checklist": [
+        {
+          "item": "<required review point>",
+          "level": "required"
+        },
+        {
+          "item": "<advisory review point>",
+          "level": "advisory"
+        }
+      ],
+      "evidence_required": [
+        "<mandatory parent-level evidence>"
+      ],
+      "non_goals": [
+        "<explicit non-goal>"
+      ],
+      "assumptions": [
+        "<assumption the spec depends on>"
+      ],
+      "remediation_policy": {
+        "implementation_defect": "same_worktree_remediation_ralph",
+        "evidence_deficit": "gather_evidence_first",
+        "tripwire_violation": "invalidated_then_fresh_worktree"
+      },
+      "risk_level": "medium",
+      "tripwire_sensitive": false,
+      "assessment_confidence": "medium",
+      "risk_drivers": [
+        "<primary risk driver>"
+      ],
+      "required_controls": [
+        "<required control>"
+      ],
       "completion_criteria": [
         "All Ralph tasks committed",
         "Parent task worktree clean"
@@ -86,6 +122,12 @@
           ],
           "acceptance_criteria": [
             "<observable Ralph-task outcome>"
+          ],
+          "evidence_required": [
+            "<mandatory Ralph-task evidence>"
+          ],
+          "stop_conditions": [
+            "<condition that must stop current Ralph-task execution>"
           ]
         }
       ]

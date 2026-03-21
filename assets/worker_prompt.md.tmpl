@@ -8,6 +8,12 @@ You are executing one parent task inside one dedicated worktree.
 - Parent task id: `{{parent_task_id}}`
 - Parent task title: `{{parent_task_title}}`
 - Parent task semantic name: `{{parent_task_semantic_name}}`
+- Spec status: `{{spec_status}}`
+- Spec version: `{{spec_version}}`
+- Frozen spec path: `{{frozen_spec_path}}`
+- Risk level: `{{risk_level}}`
+- Tripwire sensitive: `{{tripwire_sensitive}}`
+- Assessment confidence: `{{assessment_confidence}}`
 - Current Ralph task id: `{{ralph_task_id}}`
 - Current Ralph task title: `{{ralph_task_title}}`
 - Worktree: `{{worktree_path}}`
@@ -27,8 +33,32 @@ You are executing one parent task inside one dedicated worktree.
 Acceptance criteria:
 {{parent_task_acceptance_criteria}}
 
-Completion criteria:
-{{parent_task_completion_criteria}}
+Rejection criteria:
+{{parent_task_rejection_criteria}}
+
+Mandatory evidence:
+{{parent_task_evidence_required}}
+
+Required review items:
+{{required_review_items}}
+
+Advisory review items:
+{{advisory_review_items}}
+
+Non-goals:
+{{parent_task_non_goals}}
+
+Assumptions:
+{{parent_task_assumptions}}
+
+Risk drivers:
+{{risk_drivers}}
+
+Required controls:
+{{required_controls}}
+
+Remediation policy:
+{{remediation_policy}}
 
 ## Execution Memory
 
@@ -41,6 +71,9 @@ Last attempt summary:
 Last validation:
 {{last_validation}}
 
+Last validator outcome:
+{{last_validator_outcome}}
+
 Supervisor notes:
 {{supervisor_notes}}
 
@@ -48,6 +81,7 @@ Supervisor notes:
 
 - Work only on the current Ralph task.
 - Do not begin the next Ralph task in this session.
+- Treat the frozen spec as authoritative. Do not rewrite acceptance, rejection, or evidence requirements locally.
 - One Ralph task equals one closed loop:
   `implement -> validate -> final report -> single commit`.
 - If gates fail, retry or report the blocker, but do not create the formal
@@ -64,6 +98,14 @@ Supervisor notes:
 
 {{acceptance_criteria}}
 
+## Ralph-Task Evidence
+
+{{ralph_evidence_required}}
+
+## Stop Conditions
+
+{{stop_conditions}}
+
 ## Required Final Output
 
 Write the Ralph task report as JSON to:
@@ -77,6 +119,10 @@ as JSON to:
 
 The Ralph task report JSON must include:
 
+- `report_kind`
+- `task_id`
+- `ralph_task_id`
+- `spec_version`
 - `status`
 - `summary`
 - `validation`

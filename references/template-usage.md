@@ -11,9 +11,14 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
    python scripts/bootstrap_runtime.py --manifest /path/to/repo/.orchestrator/manifest.json
    ```
 
+   Bootstrap also materializes an initial `v0001` frozen spec and matching freeze artifact for each task under:
+
+   - `/path/to/repo/.orchestrator/specs/<task-id>/v0001.json`
+   - `/path/to/repo/.orchestrator/specs/<task-id>/v0001.freeze.json`
+
 3. Edit `/path/to/repo/.orchestrator/manifest.json` in place:
    - if the manifest comes from an existing Markdown plan, derive parent tasks, `ralph_tasks`, `dependsOn`, and source refs with [`plan-to-manifest.md`](plan-to-manifest.md);
-   - fill `base_branch`, task `semantic_name`, task structure, policies, and context;
+   - fill `base_branch`, task `semantic_name`, task structure, policies, context, and task-spec seed fields;
    - if `base_branch` is missing, ask the user; there is no default;
    - if `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, or `supervisor.allow_manual_review` are missing, ask the user only for the missing values;
    - if the user does not answer, write these defaults into the manifest:
@@ -35,6 +40,16 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
      --manifest /path/to/repo/.orchestrator/manifest.json \
      --state /path/to/repo/.orchestrator/runtime-state.json \
      --task-id t1
+   ```
+
+   When you want an explicit validator turn, render it with:
+
+   ```bash
+   python /path/to/repo/.orchestrator/scripts/render_task_prompt.py \
+     --manifest /path/to/repo/.orchestrator/manifest.json \
+     --state /path/to/repo/.orchestrator/runtime-state.json \
+     --task-id t1 \
+     --mode validator
    ```
 
 6. Launch workers from the materialized local runtime. Do not keep running the long-lived workflow from the original skill path. Use [`references/agent-invocation.md`](agent-invocation.md) for the standard `tmux + codex` launch and prompt-injection contract.
@@ -73,10 +88,13 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
 
 - `bootstrap_runtime.py` materializes a repo-local runtime. It is not a manual `cp` workflow for individual Python files.
 - `.orchestrator/manifest.json` is the single source of truth for `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, and `supervisor.allow_manual_review`.
+- Worker and supervisor prompts should consume the current frozen spec from `.orchestrator/specs/<task-id>/vNNNN.json`, not ad hoc copies of criteria.
+- Bootstrap-generated manifest task fields act as seed data for the initial frozen spec. Once the spec exists, treat the versioned spec as the execution-time authority.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
 - `tmux_codex_session.py` is the standard helper for long-lived Codex TUI sessions. Do not re-invent `tmux send-keys` quoting by hand.
-- [`assets/manifest.template.json`](../assets/manifest.template.json) is the seed file; [`scripts/supervisor_loop.py.tmpl`](../scripts/supervisor_loop.py.tmpl) remains a bootstrap skeleton, not a complete runtime.
+- [`assets/manifest.template.json`](../assets/manifest.template.json) is the seed file. [`assets/task_spec.template.json`](../assets/task_spec.template.json) and [`assets/spec_freeze.template.json`](../assets/spec_freeze.template.json) show the runtime-facing structure that bootstrap materializes.
+- [`scripts/supervisor_loop.py.tmpl`](../scripts/supervisor_loop.py.tmpl) remains a bootstrap skeleton, not a complete runtime.
 
 ## Default Safety Rules
 

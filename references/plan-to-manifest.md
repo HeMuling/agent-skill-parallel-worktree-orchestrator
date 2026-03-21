@@ -93,10 +93,19 @@ Use these mappings:
 - parent task purpose slug -> `semantic_name`
 - explicit prerequisite relation -> `dependsOn`
 - outcome statements -> `acceptance_criteria`
+- hard red lines -> `rejection_criteria`
+- review probes / audit checks -> `review_checklist`
+- mandatory proof / evidence statements -> `evidence_required`
+- explicit non-goals -> `non_goals`
+- assumptions / temporary constraints -> `assumptions`
+- default recovery instructions -> `remediation_policy`
+- risk statements -> `risk_level`, `tripwire_sensitive`, optional `risk_drivers`, optional `required_controls`
 - integration-done / clean-state conditions -> `completion_criteria`
 - non-executable notes -> `context` or `background`
 
 `source_ref.heading_path` must preserve the Markdown heading ancestry so the task can be traced back to the plan after regeneration.
+
+Bootstrap materializes the initial frozen task spec from these manifest seed fields, then execution should read the versioned spec under `.orchestrator/specs/<task-id>/vNNNN.json`.
 
 ## Step 5: Derive Dependencies
 

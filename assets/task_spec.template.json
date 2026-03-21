@@ -1,0 +1,75 @@
+{
+  "artifact_kind": "task_spec",
+  "task_id": "t1",
+  "title": "<parent task title>",
+  "spec_version": "v0001",
+  "spec_status": "frozen",
+  "source_ref": {
+    "heading_path": [
+      "Phase 1",
+      "Feature X"
+    ]
+  },
+  "risk": {
+    "risk_level": "medium",
+    "tripwire_sensitive": false,
+    "assessment_confidence": "medium",
+    "risk_drivers": [
+      "<primary risk driver>"
+    ],
+    "required_controls": [
+      "<required control>"
+    ]
+  },
+  "acceptance_criteria": [
+    "<observable parent-task outcome>"
+  ],
+  "rejection_criteria": [
+    "<hard red line>"
+  ],
+  "review_checklist": [
+    {
+      "id": "review-01",
+      "item": "<required review point>",
+      "level": "required"
+    }
+  ],
+  "evidence_required": [
+    "<mandatory parent-level evidence>"
+  ],
+  "non_goals": [
+    "<explicit non-goal>"
+  ],
+  "assumptions": [
+    "<assumption the spec depends on>"
+  ],
+  "remediation_policy": {
+    "implementation_defect": "same_worktree_remediation_ralph",
+    "evidence_deficit": "gather_evidence_first"
+  },
+  "ralph_tasks": [
+    {
+      "id": "t1-r1",
+      "title": "<ralph task title>",
+      "source_ref": {
+        "heading_path": [
+          "Phase 1",
+          "Feature X"
+        ],
+        "item": "Implement the first executable substep"
+      },
+      "gates": [
+        "tests"
+      ],
+      "acceptance_criteria": [
+        "<observable Ralph-task outcome>"
+      ],
+      "evidence_required": [
+        "<mandatory Ralph-task evidence>"
+      ],
+      "stop_conditions": [
+        "<condition that must stop execution>"
+      ]
+    }
+  ]
+}

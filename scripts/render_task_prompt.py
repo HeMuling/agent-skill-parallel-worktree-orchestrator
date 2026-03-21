@@ -7,8 +7,10 @@ import argparse
 import json
 from pathlib import Path
 
+from spec_contract import find_ralph_spec, load_effective_task_spec, normalize_review_checklist
 
-VALID_MODES = {"worker", "repair", "semantic_replay", "resolution"}
+
+VALID_MODES = {"worker", "validator", "repair", "semantic_replay", "resolution"}
 RESOLUTION_ATTEMPT_BUDGET = 3
 
 
@@ -65,18 +67,31 @@ def _format_value(value: object, *, empty: str = "- None") -> str:
     return str(value)
 
 
+def _format_review_checklist(items: object, *, level: str | None = None, empty: str = "- None") -> str:
+    try:
+        normalized = normalize_review_checklist(items)
+    except ValueError:
+        return empty
+    lines = []
+    for item in normalized:
+        if level and item["level"] != level:
+            continue
+        lines.append(f"[{item['level']}] {item['item']}")
+    return _bullet_list(lines, empty=empty)
+
+
+def _risk(task_spec: dict) -> dict:
+    risk = task_spec.get("risk")
+    if isinstance(risk, dict):
+        return risk
+    return {}
+
+
 def _find_task(manifest: dict, task_id: str) -> dict:
     for task in manifest.get("tasks", []):
         if task.get("id") == task_id:
             return task
     raise SystemExit(f"Unknown task id: {task_id}")
-
-
-def _find_ralph(task: dict, ralph_id: str) -> dict:
-    for ralph_task in task.get("ralph_tasks", []):
-        if ralph_task.get("id") == ralph_id:
-            return ralph_task
-    raise SystemExit(f"Unknown Ralph task id for {task['id']}: {ralph_id}")
 
 
 def _semantic_name(task: dict, task_state: dict | None = None) -> str:
@@ -85,6 +100,13 @@ def _semantic_name(task: dict, task_state: dict | None = None) -> str:
         if value:
             return value
     return str(task.get("semantic_name") or task["id"]).strip()
+
+
+def _find_manifest_ralph(task: dict, ralph_id: str) -> dict | None:
+    for ralph_task in task.get("ralph_tasks", []):
+        if ralph_task.get("id") == ralph_id:
+            return ralph_task
+    return None
 
 
 def _default_task_paths(task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
@@ -114,12 +136,20 @@ def _current_ralph_id(task: dict, task_state: dict) -> str:
 
 def _read_report(runtime_root: Path, task_id: str, task_state: dict, current_ralph_id: str, mode: str) -> dict:
     candidates: list[Path] = []
-    last_report_path = str(task_state.get("last_report_path") or "").strip()
-    if last_report_path:
-        candidates.append(Path(last_report_path))
+    if mode == "validator":
+        validator_report = str(task_state.get("last_validator_report_path") or "").strip()
+        if validator_report:
+            candidates.append(Path(validator_report))
+    else:
+        last_report_path = str(task_state.get("last_report_path") or "").strip()
+        if last_report_path:
+            candidates.append(Path(last_report_path))
+
     report_dir = runtime_root / "reports" / task_id
     if mode == "worker":
         candidates.append(report_dir / f"{current_ralph_id}.json")
+    elif mode == "validator":
+        candidates.append(report_dir / f"{current_ralph_id}.validator.json")
     elif mode == "repair":
         candidates.append(report_dir / "repair.json")
     elif mode == "resolution":
@@ -215,20 +245,56 @@ def _infer_mode(task_state: dict) -> str:
     return "worker"
 
 
+def _task_spec(task: dict, task_state: dict, runtime_root: Path) -> dict:
+    return load_effective_task_spec(task, task_state, runtime_root)
+
+
 def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> tuple[dict[str, str], str]:
     current_ralph_id = _current_ralph_id(task, task_state)
-    ralph_task = _find_ralph(task, current_ralph_id)
+    task_spec = _task_spec(task, task_state, runtime_root)
+    ralph_task = find_ralph_spec(task_spec, current_ralph_id)
+    ralph_context = _find_manifest_ralph(task, current_ralph_id)
     last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "worker")
+    last_validator = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "validator")
     last_attempt = task_state.get("last_attempt") or {}
     summary = str(last_report.get("summary") or last_attempt.get("summary") or task_state.get("summary") or "").strip()
     paths = _default_task_paths(task, task_state, runtime_root)
+    risk = _risk(task_spec)
     values = {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
         "parent_task_semantic_name": paths["semantic_name"],
-        "parent_task_acceptance_criteria": _bullet_list([str(item) for item in task.get("acceptance_criteria", [])]),
-        "parent_task_completion_criteria": _bullet_list([str(item) for item in task.get("completion_criteria", [])]),
+        "spec_status": str(task_state.get("spec_status") or task_spec.get("spec_status") or "unknown"),
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or task_spec.get("_path") or "n/a"),
+        "risk_level": str(risk.get("risk_level") or "unknown"),
+        "tripwire_sensitive": str(bool(risk.get("tripwire_sensitive"))).lower(),
+        "assessment_confidence": str(risk.get("assessment_confidence") or "unknown"),
+        "risk_drivers": _bullet_list([str(item) for item in risk.get("risk_drivers", [])], empty="- None recorded"),
+        "required_controls": _bullet_list(
+            [str(item) for item in risk.get("required_controls", [])],
+            empty="- None recorded",
+        ),
+        "parent_task_acceptance_criteria": _bullet_list([str(item) for item in task_spec.get("acceptance_criteria", [])]),
+        "parent_task_rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
+        "parent_task_evidence_required": _bullet_list([str(item) for item in task_spec.get("evidence_required", [])]),
+        "parent_task_non_goals": _bullet_list([str(item) for item in task_spec.get("non_goals", [])]),
+        "parent_task_assumptions": _bullet_list([str(item) for item in task_spec.get("assumptions", [])]),
+        "required_review_items": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            level="required",
+            empty="- No required review items recorded",
+        ),
+        "advisory_review_items": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            level="advisory",
+            empty="- No advisory review items recorded",
+        ),
+        "remediation_policy": _format_value(
+            task_spec.get("remediation_policy"),
+            empty="- No remediation policy recorded",
+        ),
         "ralph_task_id": current_ralph_id,
         "ralph_task_title": str(ralph_task.get("title") or ""),
         "worktree_path": paths["worktree"],
@@ -236,20 +302,90 @@ def _worker_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
             [str(item) for item in task_state.get("allowed_write_roots", [])],
             empty=f"- {paths['worktree']}",
         ),
-        "background_context": _background_context(manifest, task, ralph_task, runtime_root),
+        "background_context": _background_context(manifest, task, ralph_context, runtime_root),
         "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
         "completed_ralph_tasks": _completed_ralph_tasks(task_state),
         "last_attempt_summary": summary or "No previous attempt summary recorded.",
         "last_validation": _stringify_validation(last_report.get("validation") or last_attempt.get("validation")),
+        "last_validator_outcome": str(
+            task_state.get("last_validator_outcome")
+            or last_validator.get("outcome")
+            or "No validator outcome recorded"
+        ),
         "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
         "gates": _bullet_list([str(item) for item in ralph_task.get("gates", [])]),
         "acceptance_criteria": _bullet_list([str(item) for item in ralph_task.get("acceptance_criteria", [])]),
+        "ralph_evidence_required": _bullet_list(
+            [str(item) for item in ralph_task.get("evidence_required", [])],
+            empty="- No Ralph-task evidence requirements recorded",
+        ),
+        "stop_conditions": _bullet_list(
+            [str(item) for item in ralph_task.get("stop_conditions", [])],
+            empty="- No stop conditions recorded",
+        ),
+    }
+    return values, current_ralph_id
+
+
+def _validator_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> tuple[dict[str, str], str]:
+    current_ralph_id = _current_ralph_id(task, task_state)
+    task_spec = _task_spec(task, task_state, runtime_root)
+    ralph_task = find_ralph_spec(task_spec, current_ralph_id)
+    ralph_context = _find_manifest_ralph(task, current_ralph_id)
+    worker_report_path = runtime_root / "reports" / task["id"] / f"{current_ralph_id}.json"
+    last_worker_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "worker")
+    last_validator = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "validator")
+    paths = _default_task_paths(task, task_state, runtime_root)
+    file_class_summary = {
+        "class_a": manifest.get("file_classes", {}).get("class_a", []),
+        "class_b": manifest.get("file_classes", {}).get("class_b", []),
+        "class_c": manifest.get("file_classes", {}).get("class_c", []),
+    }
+    values = {
+        "project": str(manifest.get("project") or ""),
+        "parent_task_id": task["id"],
+        "parent_task_title": str(task.get("title") or ""),
+        "parent_task_semantic_name": paths["semantic_name"],
+        "ralph_task_id": current_ralph_id,
+        "ralph_task_title": str(ralph_task.get("title") or ""),
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or task_spec.get("_path") or "n/a"),
+        "worktree_path": paths["worktree"],
+        "background_context": _background_context(manifest, task, ralph_context, runtime_root),
+        "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
+        "worker_report_path": str(worker_report_path),
+        "worker_summary": str(last_worker_report.get("summary") or "No worker report summary recorded."),
+        "worker_validation": _stringify_validation(last_worker_report.get("validation")),
+        "prior_validator_summary": str(last_validator.get("summary") or "No previous validator summary recorded."),
+        "effective_acceptance_criteria": _bullet_list(
+            [str(item) for item in ralph_task.get("acceptance_criteria", [])]
+        ),
+        "required_review_items": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            level="required",
+            empty="- No required review items recorded",
+        ),
+        "advisory_review_items": _format_review_checklist(
+            task_spec.get("review_checklist"),
+            level="advisory",
+            empty="- No advisory review items recorded",
+        ),
+        "mandatory_evidence": _bullet_list(
+            [str(item) for item in task_spec.get("evidence_required", [])]
+            + [str(item) for item in ralph_task.get("evidence_required", [])],
+            empty="- No mandatory evidence recorded",
+        ),
+        "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
+        "gates": _bullet_list([str(item) for item in ralph_task.get("gates", [])]),
+        "file_class_summary": _format_value(file_class_summary, empty="- No file classes recorded"),
+        "supervisor_notes": _supervisor_notes(runtime_root, task_state.get("_state", {}), task_state),
     }
     return values, current_ralph_id
 
 
 def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
     current_ralph_id = _current_ralph_id(task, task_state)
+    task_spec = _task_spec(task, task_state, runtime_root)
     last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "repair")
     retry_context = last_report.get("retry_context") or task_state.get("retry_context") or []
     paths = _default_task_paths(task, task_state, runtime_root)
@@ -262,6 +398,8 @@ def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
         "parent_task_semantic_name": paths["semantic_name"],
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or task_spec.get("_path") or "n/a"),
         "repair_branch": paths["repair_branch"],
         "repair_worktree_path": paths["repair_worktree"],
         "blocker_summary": str(task_state.get("blocker_summary") or task_state.get("summary") or "No blocker summary recorded."),
@@ -274,6 +412,7 @@ def _repair_values(manifest: dict, task: dict, task_state: dict, runtime_root: P
 
 def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
     current_ralph_id = _current_ralph_id(task, task_state)
+    task_spec = _task_spec(task, task_state, runtime_root)
     last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "semantic_replay")
     retry_context = last_report.get("retry_context") or task_state.get("retry_context") or []
     paths = _default_task_paths(task, task_state, runtime_root)
@@ -287,6 +426,8 @@ def _semantic_replay_values(manifest: dict, task: dict, task_state: dict, runtim
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
         "parent_task_semantic_name": paths["semantic_name"],
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or task_spec.get("_path") or "n/a"),
         "replay_branch": paths["replay_branch"],
         "replay_worktree_path": paths["replay_worktree"],
         "conflicted_paths": _bullet_list(conflicted_paths, empty="- No conflicted paths recorded"),
@@ -331,7 +472,9 @@ def _next_resolution_attempt_index(task_state: dict) -> int:
 
 
 def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_root: Path) -> dict[str, str]:
-    last_report = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "resolution")
+    current_ralph_id = _current_ralph_id(task, task_state)
+    task_spec = _task_spec(task, task_state, runtime_root)
+    last_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "resolution")
     paths = _default_task_paths(task, task_state, runtime_root)
     conflicted_paths = [str(item) for item in task_state.get("conflicted_paths", [])]
     conflict_summary = {
@@ -349,6 +492,9 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         "parent_task_id": task["id"],
         "parent_task_title": str(task.get("title") or ""),
         "parent_task_semantic_name": paths["semantic_name"],
+        "spec_version": str(task_state.get("spec_version") or task_spec.get("spec_version") or "unknown"),
+        "frozen_spec_path": str(task_state.get("frozen_spec_path") or task_spec.get("_path") or "n/a"),
+        "resolution_scope": str(task_state.get("resolution_scope") or "execution"),
         "resolution_case_id": str(task_state.get("resolution_case_id") or f"{task['id']}-resolution"),
         "resolution_case_fingerprint": str(task_state.get("resolution_case_fingerprint") or "pending-fingerprint"),
         "resolution_attempt_index": str(_next_resolution_attempt_index(task_state)),
@@ -356,6 +502,7 @@ def _resolution_values(manifest: dict, task: dict, task_state: dict, runtime_roo
         "allow_manual_review": str(bool(manifest.get("supervisor", {}).get("allow_manual_review", False))).lower(),
         "worktree_path": paths["worktree"],
         "blocker_summary": blocker_summary,
+        "latest_validator_outcome": str(task_state.get("last_validator_outcome") or "unknown"),
         "background_context": _background_context(manifest, task, None, runtime_root),
         "dependency_status": _dependency_status(task, task_state.get("_all_tasks", {})),
         "candidate_actions": _format_value(task_state.get("candidate_actions"), empty="- No candidate actions recorded"),
@@ -370,6 +517,7 @@ def _template_path(runtime_root: Path, mode: str, explicit: Path | None) -> Path
         return explicit
     mapping = {
         "worker": "worker_prompt.md.tmpl",
+        "validator": "validator_prompt.md.tmpl",
         "repair": "repair_prompt.md.tmpl",
         "semantic_replay": "semantic_replay_prompt.md.tmpl",
         "resolution": "resolution_prompt.md.tmpl",
@@ -383,6 +531,8 @@ def _output_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: 
     task_dir = runtime_root / "prompts" / task_id
     if mode == "worker" and current_ralph_id:
         return task_dir / f"{current_ralph_id}.md"
+    if mode == "validator" and current_ralph_id:
+        return task_dir / f"{current_ralph_id}.validator.md"
     if mode == "repair":
         return task_dir / "repair.md"
     if mode == "resolution":
@@ -394,6 +544,8 @@ def _report_path(runtime_root: Path, task_id: str, mode: str, current_ralph_id: 
     report_dir = runtime_root / "reports" / task_id
     if mode == "worker" and current_ralph_id:
         return report_dir / f"{current_ralph_id}.json"
+    if mode == "validator" and current_ralph_id:
+        return report_dir / f"{current_ralph_id}.validator.json"
     if mode == "repair":
         return report_dir / "repair.json"
     if mode == "resolution":
@@ -424,6 +576,8 @@ def main() -> None:
     current_ralph_id: str | None = None
     if mode == "worker":
         values, current_ralph_id = _worker_values(manifest, task, task_state, runtime_root)
+    elif mode == "validator":
+        values, current_ralph_id = _validator_values(manifest, task, task_state, runtime_root)
     elif mode == "repair":
         values = _repair_values(manifest, task, task_state, runtime_root)
     elif mode == "resolution":

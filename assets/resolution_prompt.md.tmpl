@@ -9,12 +9,16 @@ manual review.
 - Parent task id: `{{parent_task_id}}`
 - Parent task title: `{{parent_task_title}}`
 - Parent task semantic name: `{{parent_task_semantic_name}}`
+- Spec version: `{{spec_version}}`
+- Frozen spec path: `{{frozen_spec_path}}`
+- Resolution scope: `{{resolution_scope}}`
 - Resolution case id: `{{resolution_case_id}}`
 - Case fingerprint: `{{resolution_case_fingerprint}}`
 - Attempt: `{{resolution_attempt_index}} / {{resolution_attempt_budget}}`
 - Manual review allowed: `{{allow_manual_review}}`
 - Parent task worktree (reused by resolution): `{{worktree_path}}`
 - Blocker summary: `{{blocker_summary}}`
+- Latest validator outcome: `{{latest_validator_outcome}}`
 
 ## Background
 
@@ -57,14 +61,17 @@ Write one resolution report as JSON to:
 
 The resolution report JSON must include:
 
+- `report_kind`
+- `task_id`
+- `spec_version`
+- `resolution_scope`
 - `resolution_case_id`
 - `attempt_index`
-- `resolved`
+- `outcome`
 - `summary`
-- `actions_tried`
-- `recommended_action`
-- `result`
-- `unresolved_reason`
+- `recommended_route`
+- `proposed_actions`
+- `remaining_blockers`
 
 After writing the JSON report, print exactly one terminal line:
 

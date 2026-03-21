@@ -7,6 +7,12 @@ import argparse
 import json
 from pathlib import Path
 
+from spec_contract import (
+    DEFAULT_SPEC_STATUS,
+    DEFAULT_SPEC_VERSION,
+    build_freeze_artifact,
+    build_task_spec,
+)
 from validate_manifest import apply_manifest_defaults, validate_manifest
 
 
@@ -20,9 +26,11 @@ SCRIPT_FILES = [
     "render_task_prompt.py",
     "tmux_codex_session.py",
     "cleanup_runtime.py",
+    "spec_contract.py",
 ]
 TEMPLATE_FILES = [
     "worker_prompt.md.tmpl",
+    "validator_prompt.md.tmpl",
     "repair_prompt.md.tmpl",
     "semantic_replay_prompt.md.tmpl",
     "resolution_prompt.md.tmpl",
@@ -78,6 +86,8 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
     names = _task_runtime_names(task, runtime_root)
     prompt_dir = runtime_root / "prompts" / task_id
     report_dir = runtime_root / "reports" / task_id
+    spec_dir = runtime_root / "specs" / task_id
+    spec_path = spec_dir / f"{DEFAULT_SPEC_VERSION}.json"
     return {
         "status": "pending",
         "summary": "",
@@ -96,6 +106,7 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "completed_ralph_tasks": [],
         "current_prompt_path": "",
         "last_report_path": "",
+        "last_parent_report_path": "",
         "last_attempt": {
             "summary": "",
             "validation": [],
@@ -113,6 +124,14 @@ def _initial_task_state(task: dict, runtime_root: Path) -> dict:
         "resolution_attempt_count": 0,
         "resolution_attempts": [],
         "last_resolution_report_path": "",
+        "spec_status": DEFAULT_SPEC_STATUS,
+        "spec_version": DEFAULT_SPEC_VERSION,
+        "frozen_spec_path": str(spec_path),
+        "spec_invalidated_reason": "",
+        "resolution_scope": "execution",
+        "last_validator_report_path": "",
+        "last_validator_outcome": "",
+        "inconclusive_count": 0,
     }
 
 
@@ -174,6 +193,35 @@ def _supervisor_notes_markdown() -> str:
     return "# Supervisor Notes\n\nAdd control-plane guidance that should be injected into rendered prompts.\n"
 
 
+def _materialize_initial_specs(manifest: dict, runtime_root: Path) -> list[str]:
+    written: list[str] = []
+    specs_root = runtime_root / "specs"
+    for task in manifest.get("tasks", []):
+        spec_dir = specs_root / task["id"]
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = spec_dir / f"{DEFAULT_SPEC_VERSION}.json"
+        freeze_path = spec_dir / f"{DEFAULT_SPEC_VERSION}.freeze.json"
+        if not spec_path.exists():
+            spec = build_task_spec(task, spec_version=DEFAULT_SPEC_VERSION, spec_status=DEFAULT_SPEC_STATUS)
+            _write_text(
+                spec_path,
+                json.dumps(spec, ensure_ascii=False, indent=2) + "\n",
+                overwrite=False,
+            )
+            written.append(str(spec_path))
+        else:
+            spec = _load_json(spec_path)
+        if not freeze_path.exists():
+            freeze_artifact = build_freeze_artifact(task, spec, spec_path)
+            _write_text(
+                freeze_path,
+                json.dumps(freeze_artifact, ensure_ascii=False, indent=2) + "\n",
+                overwrite=False,
+            )
+            written.append(str(freeze_path))
+    return written
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path, help="Path to manifest.json")
@@ -196,6 +244,7 @@ def main() -> None:
         runtime_root / "reports" / "supervisor",
         runtime_root / "logs",
         runtime_root / "worktrees",
+        runtime_root / "specs",
         runtime_root / "templates",
         runtime_root / "scripts",
         runtime_root / "context",
@@ -247,6 +296,7 @@ def main() -> None:
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         overwrite=True,
     )
+    written_specs = _materialize_initial_specs(manifest, runtime_root)
     _write_text(
         runtime_root / NAME_REGISTRY_FILENAME,
         json.dumps(_name_registry(manifest, runtime_root), ensure_ascii=False, indent=2) + "\n",
@@ -277,6 +327,7 @@ def main() -> None:
         "name_registry_path": str(runtime_root / NAME_REGISTRY_FILENAME),
         "manifest_written": manifest_written,
         "state_initialized": state_initialized,
+        "specs_initialized": written_specs,
         "scripts_updated": copied_scripts,
         "templates_updated": copied_templates,
         "supervisor_loop_updated": supervisor_written,

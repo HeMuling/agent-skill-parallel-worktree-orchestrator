@@ -54,6 +54,11 @@ Rules:
 Use this default routing:
 
 - task-local failure -> local retry inside parent task worktree;
+- validator `inconclusive` -> gather evidence first;
+- repeated same-spec `inconclusive` -> resolution / spec resolution;
+- validator `review_failed(local)` -> remediation Ralph task in the parent worktree;
+- validator `review_failed(structural)` -> resolution;
+- validator `invalidated` -> resolution or fresh worktree, depending on scope and provenance;
 - shared blocker -> dedicated repair worktree and repair branch;
 - shared infra conflict -> semantic replay;
 - consumed repair result still blocked by dirty trunk -> defer consume;

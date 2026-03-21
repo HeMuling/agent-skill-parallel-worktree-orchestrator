@@ -220,10 +220,14 @@ def _resolution_case_payload(state: dict, task_id: str) -> dict:
     return {
         "status": task_state.get("status"),
         "summary": task_state.get("summary"),
+        "spec_status": task_state.get("spec_status"),
+        "spec_version": task_state.get("spec_version"),
+        "last_validator_outcome": task_state.get("last_validator_outcome"),
         "blocker_summary": task_state.get("blocker_summary"),
         "shared_conflict_class": task_state.get("shared_conflict_class"),
         "conflicted_paths": task_state.get("conflicted_paths") or [],
         "candidate_actions": task_state.get("candidate_actions") or [],
+        "resolution_scope": task_state.get("resolution_scope") or "execution",
         "dependency_status": {
             dep_id: {
                 "status": dep_state.get("status"),
@@ -324,6 +328,7 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
     report = json.loads(path.read_text(encoding="utf-8"))
     task_state["last_resolution_report_path"] = str(path)
     task_state["summary"] = str(report.get("summary") or task_state.get("summary") or "").strip()
+    task_state["resolution_scope"] = str(report.get("resolution_scope") or task_state.get("resolution_scope") or "execution")
     attempts = task_state.setdefault("resolution_attempts", [])
     target_attempt = None
     if attempts:
@@ -338,29 +343,39 @@ def consume_resolution_report(state: dict, task_id: str, report_path: Path | Non
         attempts.append(target_attempt)
 
     target_attempt["summary"] = str(report.get("summary") or "").strip()
-    target_attempt["actions_tried"] = report.get("actions_tried") or []
-    target_attempt["result"] = str(report.get("result") or ("resolved" if report.get("resolved") else "unresolved")).strip()
-    target_attempt["unresolved_reason"] = str(report.get("unresolved_reason") or "").strip()
+    target_attempt["actions_tried"] = report.get("proposed_actions") or report.get("actions_tried") or []
+    target_attempt["result"] = str(
+        report.get("outcome")
+        or report.get("result")
+        or ("passed" if report.get("resolved") else "unresolved")
+    ).strip()
+    remaining_blockers = report.get("remaining_blockers")
+    if isinstance(remaining_blockers, list):
+        unresolved_reason = "; ".join(str(item).strip() for item in remaining_blockers if str(item).strip())
+    else:
+        unresolved_reason = str(remaining_blockers or report.get("unresolved_reason") or "").strip()
+    target_attempt["unresolved_reason"] = unresolved_reason
     target_attempt["report_path"] = str(path)
 
-    if bool(report.get("resolved")):
+    resolved = bool(report.get("resolved")) or str(report.get("outcome") or "").strip().lower() == "passed"
+    if resolved:
         return {
             "task_id": task_id,
             "consumed": True,
             "resolved": True,
-            "recommended_action": report.get("recommended_action"),
+            "recommended_action": report.get("recommended_route") or report.get("recommended_action"),
             "report_path": str(path),
         }
 
     if int(task_state.get("resolution_attempt_count") or 0) >= RESOLUTION_ATTEMPT_BUDGET:
         task_state["status"] = "blocked"
-        task_state["summary"] = str(report.get("unresolved_reason") or report.get("summary") or task_state.get("summary") or "").strip()
+        task_state["summary"] = str(unresolved_reason or report.get("summary") or task_state.get("summary") or "").strip()
 
     return {
         "task_id": task_id,
         "consumed": True,
         "resolved": False,
-        "recommended_action": report.get("recommended_action"),
+        "recommended_action": report.get("recommended_route") or report.get("recommended_action"),
         "report_path": str(path),
     }
 
@@ -399,6 +414,14 @@ def ensure_state_defaults(manifest: dict, state: dict) -> None:
         task_state.setdefault("resolution_attempt_count", 0)
         task_state.setdefault("resolution_attempts", [])
         task_state.setdefault("last_resolution_report_path", "")
+        task_state.setdefault("spec_status", "frozen")
+        task_state.setdefault("spec_version", "v0001")
+        task_state.setdefault("frozen_spec_path", str(RUNTIME_ROOT / "specs" / task["id"] / "v0001.json"))
+        task_state.setdefault("spec_invalidated_reason", "")
+        task_state.setdefault("resolution_scope", "execution")
+        task_state.setdefault("last_validator_report_path", "")
+        task_state.setdefault("last_validator_outcome", "")
+        task_state.setdefault("inconclusive_count", 0)
     state.setdefault("repo_root_dirty", False)
     state["updated_at"] = _utc_now()
 

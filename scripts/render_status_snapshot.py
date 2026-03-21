@@ -36,9 +36,13 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "semantic_name": task_state.get("semantic_name") or task.get("semantic_name", ""),
                 "title": task.get("title", ""),
                 "status": status,
+                "spec_status": task_state.get("spec_status", "unknown"),
+                "spec_version": task_state.get("spec_version", "unknown"),
+                "last_validator_outcome": task_state.get("last_validator_outcome", ""),
                 "ralph_task_count": len(task.get("ralph_tasks", [])),
                 "current_ralph_task": task_state.get("current_ralph_task"),
                 "summary": task_state.get("summary"),
+                "resolution_scope": task_state.get("resolution_scope"),
                 "resolution_case_id": task_state.get("resolution_case_id"),
                 "resolution_attempt_count": task_state.get("resolution_attempt_count", 0),
             }
@@ -66,14 +70,21 @@ def _render_markdown(snapshot: dict) -> str:
             lines.append("- None")
             return
         for item in items:
-            line = f"- `{item['id']}` `{item.get('semantic_name') or 'unnamed'}` `{item['status']}` {item['title']}"
+            line = (
+                f"- `{item['id']}` `{item.get('semantic_name') or 'unnamed'}` "
+                f"`{item['status']}` {item['title']} "
+                f"(spec `{item.get('spec_version') or 'unknown'}` / `{item.get('spec_status') or 'unknown'}`)"
+            )
             current = item.get("current_ralph_task")
             if current:
                 line += f" (current Ralph task: `{current}`)"
+            validator_outcome = str(item.get("last_validator_outcome") or "").strip()
+            if validator_outcome:
+                line += f" (validator: `{validator_outcome}`)"
             resolution_case_id = item.get("resolution_case_id")
             if resolution_case_id:
                 line += (
-                    f" (resolution case: `{resolution_case_id}`, "
+                    f" (resolution `{item.get('resolution_scope') or 'execution'}`: `{resolution_case_id}`, "
                     f"attempts: `{item.get('resolution_attempt_count', 0)}`)"
                 )
             lines.append(line)
