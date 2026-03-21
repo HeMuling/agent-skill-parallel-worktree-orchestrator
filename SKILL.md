@@ -38,26 +38,33 @@ If the job is a single-agent iterative build loop without orchestration, this sk
 - **No manual copy workflow**: do not tell the agent to manually `cp` individual Python files and run them. Bootstrap materializes the repo-local runtime.
 - **Planning is stage-based**: upstream work must move through `plan_review -> criteria_alignment -> taskization_draft -> taskization_commit` before a new frozen spec is minted.
 - **Two human gates are fixed**: execution waits on frozen-spec confirmation, and direction-changing routes wait on a second confirmation packet.
+- **Human interaction is operator work, not execution work**: `manifest_review` and runtime human-gate handling belong to the top-top operator session; they are not parent tasks or Ralph tasks.
 - **Risk changes control load**: `risk_level` must alter required plan-review coverage and validator review dimensions, not just prompt wording.
 - **Roles are repo-stable assets**: prompts should load `professional_role + functional_role` from repo-stable role files, not bury all role behavior in inline prompt prose.
 - **Prompts are state-derived artifacts**: render worker / repair / replay / resolution prompts from templates + manifest context + runtime state + prior reports; do not hand-write fresh prompts on every loop.
 - **Interactive agent delivery is standardized**: long-lived Codex TUI sessions run in tmux, prompts are injected with `load-buffer + paste-buffer`, and JSON report files under `.orchestrator/reports/` are authoritative.
 
-## Ask User For Missing Run Parameters
+## Manifest Review Protocol
 
 - Inspect `.orchestrator/manifest.json` before the first real run.
-- Only ask the user for missing values. Do not re-ask for values already present in the local manifest.
-- The only runtime settings that require user confirmation are:
+- Run [`scripts/validate_manifest.py`](scripts/validate_manifest.py) before worker launch, but treat schema validity and user review as separate concerns.
+- `validate_manifest.py` only validates schema / contract and applies defaults. It does not replace user-facing manifest review.
+- The top-top operator session must perform one `manifest_review` before the first real run whenever behavior-sensitive parameters are missing, default-derived, ambiguous, or high-risk.
+- Do not re-ask for values that are already explicit and clearly user-chosen in the local manifest.
+- At minimum, review these behavior-sensitive parameters before a real run:
+  - top-level `base_branch`
   - top-level `model`
   - top-level `reasoning_effort`
   - `supervisor.max_parallel_tasks`
   - `supervisor.allow_manual_review`
-- `base_branch` is also required before a real run, but it has no default. If it is missing, ask the user and write the answer into the manifest.
+- Also review `file_classes`, `merge_policy`, `repair_policy`, and task `risk_level` / `tripwire_sensitive` when they are ambiguous, default-derived, or likely to change control behavior.
+- `base_branch` is required before a real run and has no default. If it is missing, ask the user and write the answer into the manifest.
 - If the user does not provide a value, write the defaults directly into `.orchestrator/manifest.json`:
   - `model = gpt-5.4`
   - `reasoning_effort = xhigh`
   - `supervisor.max_parallel_tasks = 6`
   - `supervisor.allow_manual_review = false`
+- If a behavior-sensitive field is ambiguous rather than missing, do not silently pick a value just because the manifest is schema-valid. Ask the user first.
 - `.orchestrator/manifest.json` is the single source of truth for these settings. Do not scatter them across script constants, prompts, or ad hoc launch flags.
 
 ## Core Concepts
@@ -74,6 +81,7 @@ The supervisor owns:
 - final application of supervisor-owned shared-doc updates.
 
 Read [`references/supervisor-first.md`](references/supervisor-first.md) when designing or auditing supervisor behavior.
+Read [`references/operator-human-gates.md`](references/operator-human-gates.md) when the top-top session must handle user-facing review or gate resolution.
 
 ### 2. Parent Task Manifest and Runtime Root
 
@@ -240,21 +248,26 @@ This scaffolding covers runtime bootstrap and prompt materialization, but it doe
    - if you are starting from an existing Markdown plan, map it into manifest structure using [`references/plan-to-manifest.md`](references/plan-to-manifest.md);
    - fill task structure, `semantic_name`, file classes, policies, and context;
    - ask the user for `base_branch` if it is missing; there is no default;
-   - ask the user only for missing `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, and `supervisor.allow_manual_review`;
-   - if the user does not answer, write the defaults directly into the local manifest.
+   - if `model`, `reasoning_effort`, `supervisor.max_parallel_tasks`, or `supervisor.allow_manual_review` are missing and the user does not answer, write the defaults directly into the local manifest.
 4. Run [`scripts/validate_manifest.py`](scripts/validate_manifest.py) on the local manifest before any worker launch.
-5. Render prompts with [`scripts/render_task_prompt.py`](scripts/render_task_prompt.py) before each turn:
+5. Complete one `manifest_review` over behavior-sensitive parameters before the first real worker launch.
+   - if `manifest_review` changes the manifest, run [`scripts/validate_manifest.py`](scripts/validate_manifest.py) again before proceeding.
+6. Before each continued top-top orchestrator turn, check for pending human interaction:
+   - if runtime does not exist yet, resolve `manifest_review` first;
+   - if runtime exists, inspect `.orchestrator/status_snapshot.*` and pending gate packets first;
+   - if `confirmation_required=true` or `direction_change_confirmation_required=true`, stop normal orchestration discussion and ask the user before proceeding.
+7. Render prompts with [`scripts/render_task_prompt.py`](scripts/render_task_prompt.py) before each turn:
    - `plan_review` when `spec_status=draft`;
    - `criteria_alignment` when `spec_status=alignment_pending` and `planning_stage=''`;
    - `taskization_draft` when `spec_status=alignment_pending` and `planning_stage=taskization_draft`;
    - `taskization_commit` when `spec_status=alignment_pending` and `planning_stage=taskization_commit`;
    - `worker` / `validator` / `repair` / `semantic_replay` / `resolution` during execution and recovery.
-6. Launch supervisor / worker / repair / replay / resolution sessions with the repo-local `tmux + codex` contract in [`references/agent-invocation.md`](references/agent-invocation.md).
-7. Run one worker per parent-task worktree and execute Ralph tasks serially in that worktree.
-8. On blocks, use [`scripts/classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py) and [`scripts/route_repair.py`](scripts/route_repair.py).
+8. Launch supervisor / worker / repair / replay / resolution sessions with the repo-local `tmux + codex` contract in [`references/agent-invocation.md`](references/agent-invocation.md).
+9. Run one worker per parent-task worktree and execute Ralph tasks serially in that worktree.
+10. On blocks, use [`scripts/classify_merge_conflicts.py`](scripts/classify_merge_conflicts.py) and [`scripts/route_repair.py`](scripts/route_repair.py).
    - if a path would normally require `manual_review` but `supervisor.allow_manual_review=false`, route the task into the resolution channel instead of stopping for human review.
-9. When scheduler or merge routing needs AI judgment, render a supervisor prompt with [`scripts/render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py) and send it to the long-lived supervisor session.
-10. Refresh prompts and snapshots on supervisor heartbeats, materialize confirmation packets and direction-change packets when gates are active, validate JSON reports before consuming them, merge only on a clean repo root, then inspect cleanup candidates with [`scripts/cleanup_runtime.py`](scripts/cleanup_runtime.py).
+11. When scheduler or merge routing needs AI judgment, render a supervisor prompt with [`scripts/render_supervisor_prompt.py`](scripts/render_supervisor_prompt.py) and send it to the long-lived supervisor session.
+12. Refresh prompts and snapshots on supervisor heartbeats, materialize confirmation packets and direction-change packets when gates are active, validate JSON reports before consuming them, merge only on a clean repo root, then inspect cleanup candidates with [`scripts/cleanup_runtime.py`](scripts/cleanup_runtime.py).
 
 Read [`references/template-usage.md`](references/template-usage.md) for the repo-local command sequence.
 
@@ -272,6 +285,36 @@ Read [`references/template-usage.md`](references/template-usage.md) for the repo
   - Ralph task report: task status, validation, commit, shared-fix need, `supervisor_updates`;
   - parent task report: aggregate status, completed Ralph tasks and commits, readiness to merge, acceptance/completion results.
 - A report that exists but is not consumed by the supervisor does not count as completion.
+
+## Top-Top Operator Protocol
+
+- The top-top Codex session is the user-facing operator session for orchestrator runs.
+- The top-top session must treat human interaction as operator work, not as parent-task or Ralph-task execution.
+- Before continuing normal orchestration discussion, the top-top session must first check:
+  - unresolved `manifest_review` work before bootstrap;
+  - `confirmation_required`;
+  - `direction_change_confirmation_required`.
+- If either runtime human gate is active, the top-top session must pause normal progress reporting for that task and ask the user first.
+- The top-top session may explain and summarize, but it must not invent a new route that is not represented by the current manifest, runtime state, or queued control-plane action.
+- When the user has not given a clear answer, default to keeping the task blocked.
+
+## Runtime Human-Gate Protocol
+
+- Runtime human-gate handling is currently binary:
+  - frozen-spec gate: approve or hold;
+  - direction-change gate: approve the queued action or hold.
+- Use the rendered gate artifacts to explain the current request:
+  - `.orchestrator/prompts/<task-id>/confirmation_request.md`
+  - `.orchestrator/prompts/<task-id>/direction_change_request.md`
+- Use the repo-local scripts to apply the user's answer:
+  - `.orchestrator/scripts/confirm_task_spec.py`
+  - `.orchestrator/scripts/confirm_direction_change.py`
+- Do not continue the blocked task until the relevant confirm script has been run or the user has explicitly chosen to hold and discuss.
+- When asking the user, always include:
+  - what happened;
+  - why user input is required now;
+  - the currently queued action or approval target;
+  - what happens if the user does nothing: the task stays blocked.
 
 ## Escalation Policy
 
@@ -320,3 +363,4 @@ Read [`references/template-usage.md`](references/template-usage.md) for the repo
 - [`references/agent-invocation.md`](references/agent-invocation.md): tmux + Codex session launch, prompt delivery, and report markers
 - [`references/supervisor-first.md`](references/supervisor-first.md): supervisor responsibilities and integration rules
 - [`references/merge-repair-policy.md`](references/merge-repair-policy.md): file classes, repair routing, and merge behavior
+- [`references/operator-human-gates.md`](references/operator-human-gates.md): top-top session manifest review and runtime human-gate handling

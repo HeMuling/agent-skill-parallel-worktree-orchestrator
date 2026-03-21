@@ -22,6 +22,9 @@
 5. [05-修复、路由与 Merge Surface](./05-remediation-and-merge-surface.md)
    关注 failure type、remediation route、fresh worktree、以及 `Class A/B/C` 对默认路由的影响。
 
+6. [06-Top-Top Session 的最小人机交互规则层](./06-user-notification-and-decision-inbox.md)
+   关注长期存在的 user-facing 顶层 session，如何在不引入额外 UI / adapter 的前提下，先把 `manifest_review` 与 runtime human gate 作为 operator protocol 落到 skill 规则里。
+
 ## 使用方式
 
 - 如果要讨论流程总控，从 `01` 开始。
@@ -29,3 +32,4 @@
 - 如果要落 schema 和 runtime state，优先看 `03`。
 - 如果要设计 AI 协作和 token 策略，优先看 `04`。
 - 如果要落 repair / replay / resolution / fresh worktree 规则，优先看 `05`。
+- 如果要设计 top-top session 的最小人机交互规则、参数确认与 human gate 检查顺序，优先看 `06`。

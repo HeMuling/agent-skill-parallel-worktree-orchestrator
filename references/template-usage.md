@@ -33,6 +33,10 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
      /path/to/repo/.orchestrator/manifest.json
    ```
 
+   After validation succeeds, complete one `manifest_review` before the first
+   real worker launch. Read [`operator-human-gates.md`](operator-human-gates.md)
+   for the top-top session protocol.
+
 5. Render the current prompt for the active task:
 
    ```bash
@@ -106,6 +110,13 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
      --md-out /path/to/repo/.orchestrator/status_snapshot.md
    ```
 
+   Before continuing normal orchestration discussion in the top-top session,
+   inspect the latest snapshot and any gate packets:
+
+   - if `confirmation_required=true`, resolve the frozen-spec gate first;
+   - if `direction_change_confirmation_required=true`, resolve the queued
+     direction-change gate first.
+
 9. When a task or repair finishes, inspect cleanup candidates:
 
    ```bash
@@ -141,6 +152,9 @@ Use this reference when you want to bootstrap a run from the built-in `assets/` 
   - `.orchestrator/reports/<task-id>/direction_change_request.json`
   - `.orchestrator/prompts/<task-id>/direction_change_request.md`
   - both point at the queued reopen/fresh-worktree action and the repo-local `confirm_direction_change.py` command.
+- The minimal user-facing operator flow is documented in
+  [`operator-human-gates.md`](operator-human-gates.md). Use that flow before
+  inventing repo-specific notification glue.
 - Bootstrap materializes repo-stable role files under `roles_root` and every rendered stage prompt now carries the resolved `professional_role + functional_role` bundle plus role file paths.
 - If a task is derived from an existing Markdown plan, record `plan_source` and task / Ralph-task `source_ref` entries so the decomposition stays traceable.
 - Every parent task needs a unique `semantic_name`. Bootstrap writes the local semantic-name mapping to `.orchestrator/name-registry.json`.
