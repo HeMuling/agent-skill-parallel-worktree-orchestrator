@@ -11,12 +11,14 @@ from spec_contract import (
     build_criteria_alignment_artifact,
     build_freeze_artifact,
     build_plan_review_artifact,
+    build_taskization_artifact,
     criteria_alignment_artifact_path,
     draft_spec_path,
     load_working_task_spec,
     merge_task_spec,
     next_spec_version,
     plan_review_artifact_path,
+    taskization_artifact_path,
 )
 
 
@@ -116,7 +118,7 @@ def _freeze(args: argparse.Namespace) -> dict:
     }
 
 
-def _reopen(args: argparse.Namespace, *, target_status: str) -> dict:
+def _reopen(args: argparse.Namespace, *, target_status: str, stage: str) -> dict:
     manifest, state, task, task_state, runtime_root = _base_context(args)
     base_spec = load_working_task_spec(task, task_state, runtime_root)
     base_spec_version = str(task_state.get("spec_version") or base_spec.get("spec_version") or "")
@@ -130,9 +132,20 @@ def _reopen(args: argparse.Namespace, *, target_status: str) -> dict:
     draft_path = draft_spec_path(runtime_root, args.task_id)
     _write_json(draft_path, draft_spec)
 
-    if target_status == "alignment_pending":
+    if stage == "criteria_alignment":
         artifact_path = criteria_alignment_artifact_path(runtime_root, args.task_id)
         artifact = build_criteria_alignment_artifact(
+            task,
+            draft_spec,
+            draft_path,
+            base_spec_version=base_spec_version,
+            summary=args.summary,
+            source_artifact_paths=_review_artifact_paths(args),
+            open_questions=_open_questions(args),
+        )
+    elif stage == "taskization":
+        artifact_path = taskization_artifact_path(runtime_root, args.task_id)
+        artifact = build_taskization_artifact(
             task,
             draft_spec,
             draft_path,
@@ -172,9 +185,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=["freeze", "reopen_alignment", "reopen_draft"],
+        choices=["freeze", "reopen_alignment", "reopen_taskization", "reopen_draft"],
         default="freeze",
-        help="freeze a new version, reopen to alignment_pending, or reopen to draft",
+        help="freeze a new version, reopen to criteria alignment or taskization, or reopen to draft",
     )
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
@@ -191,9 +204,11 @@ def main() -> None:
     if args.mode == "freeze":
         result = _freeze(args)
     elif args.mode == "reopen_alignment":
-        result = _reopen(args, target_status="alignment_pending")
+        result = _reopen(args, target_status="alignment_pending", stage="criteria_alignment")
+    elif args.mode == "reopen_taskization":
+        result = _reopen(args, target_status="alignment_pending", stage="taskization")
     else:
-        result = _reopen(args, target_status="draft")
+        result = _reopen(args, target_status="draft", stage="plan_review")
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

@@ -1,7 +1,7 @@
 # Criteria Alignment
 
-You are aligning the draft task spec so it can either freeze safely or be sent
-back for further plan review.
+You are aligning the draft task spec so it can either advance to taskization
+or be sent back for further plan review.
 
 ## Context
 
@@ -15,6 +15,7 @@ back for further plan review.
 - Draft spec path: `{{draft_spec_path}}`
 - Plan review artifact path: `{{plan_review_path}}`
 - Criteria alignment report path: `{{criteria_alignment_path}}`
+- Next taskization artifact path: `{{taskization_path}}`
 
 ## Background
 
@@ -79,12 +80,13 @@ Open questions:
 - Align the criteria, evidence, risk controls, assumptions, and non-goals, not
   just implementation detail.
 - Use only these actions:
-  - `freeze_spec`
+  - `advance_to_taskization`
   - `stay_alignment`
   - `reopen_draft`
   - `launch_resolution`
-- Choose `freeze_spec` only when the draft is ready to become the next frozen
-  contract.
+- Choose `advance_to_taskization` only when the criteria contract is aligned
+  enough that task decomposition can proceed without silently changing the
+  standards.
 
 ## Required Final Output
 

@@ -19,6 +19,7 @@ manual review.
 - Parent task worktree (reused by resolution): `{{worktree_path}}`
 - Draft spec path: `{{draft_spec_path}}`
 - Criteria alignment artifact path: `{{criteria_alignment_path}}`
+- Taskization artifact path: `{{taskization_path}}`
 - Plan review artifact path: `{{plan_review_path}}`
 - Blocker summary: `{{blocker_summary}}`
 - Latest validator outcome: `{{latest_validator_outcome}}`
@@ -57,6 +58,8 @@ manual review.
 - Reuse prior attempt history. Do not blindly repeat the same unresolved path.
 - If the issue is criteria ambiguity without invalidating task boundaries, prefer
   `recommended_route = reopen_alignment`.
+- If the issue is only Ralph-task decomposition, dependency order, or execution
+  slicing, prefer `recommended_route = reopen_taskization`.
 - If the issue invalidates task boundaries, dependencies, or merge surface,
   prefer `recommended_route = reopen_draft`.
 

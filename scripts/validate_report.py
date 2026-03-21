@@ -17,6 +17,7 @@ VALID_KINDS = {
     "resolution",
     "plan_review",
     "criteria_alignment",
+    "taskization",
     "supervisor",
 }
 VALIDATOR_OUTCOMES = {"passed", "inconclusive", "review_failed", "invalidated"}
@@ -25,7 +26,8 @@ REPAIR_STATUSES = {"ready_to_retry", "needs_semantic_replay", "failed"}
 REPLAY_STATUSES = {"ready_to_retry", "failed"}
 RESOLUTION_SCOPES = {"execution", "spec"}
 PLAN_REVIEW_ACTIONS = {"advance_to_alignment", "stay_draft", "launch_resolution"}
-CRITERIA_ALIGNMENT_ACTIONS = {"freeze_spec", "stay_alignment", "reopen_draft", "launch_resolution"}
+CRITERIA_ALIGNMENT_ACTIONS = {"advance_to_taskization", "stay_alignment", "reopen_draft", "launch_resolution"}
+TASKIZATION_ACTIONS = {"freeze_spec", "stay_taskization", "reopen_alignment", "launch_resolution"}
 SUPERVISOR_UPDATE_OPERATIONS = {"append_markdown", "replace_text"}
 
 
@@ -354,8 +356,24 @@ def _validate_criteria_alignment(report: dict, args: argparse.Namespace, errors:
         errors.append(f"recommended_action must be one of {sorted(CRITERIA_ALIGNMENT_ACTIONS)}")
     _require_string_list(report, "decisions", errors)
     _require_string_list(report, "open_questions", errors)
+    if action == "advance_to_taskization" and report.get("open_questions") not in ([], None):
+        warnings.append("advance_to_taskization criteria alignment should usually leave no open_questions")
+
+
+def _validate_taskization(report: dict, args: argparse.Namespace, errors: list[str], warnings: list[str]) -> None:
+    report_kind = _require_string(report, "report_kind", errors)
+    _match_expected(report_kind, "taskization", "report_kind", errors)
+    _match_expected(_require_string(report, "task_id", errors), args.task_id, "task_id", errors)
+    _match_expected(_require_string(report, "spec_version", errors), args.spec_version, "spec_version", errors)
+    _require_string(report, "draft_spec_path", errors)
+    _require_string(report, "summary", errors)
+    action = _require_string(report, "recommended_action", errors)
+    if action and action not in TASKIZATION_ACTIONS:
+        errors.append(f"recommended_action must be one of {sorted(TASKIZATION_ACTIONS)}")
+    _require_string_list(report, "taskization_decisions", errors)
+    _require_string_list(report, "open_questions", errors)
     if action == "freeze_spec" and report.get("open_questions") not in ([], None):
-        warnings.append("freeze_spec criteria alignment should usually leave no open_questions")
+        warnings.append("freeze_spec taskization should usually leave no open_questions")
 
 
 def _validate(kind: str, report: dict, args: argparse.Namespace) -> tuple[list[str], list[str]]:
@@ -377,6 +395,8 @@ def _validate(kind: str, report: dict, args: argparse.Namespace) -> tuple[list[s
         _validate_plan_review(report, args, errors, warnings)
     elif kind == "criteria_alignment":
         _validate_criteria_alignment(report, args, errors, warnings)
+    elif kind == "taskization":
+        _validate_taskization(report, args, errors, warnings)
     elif kind == "supervisor":
         _validate_supervisor(report, args, errors, warnings)
     else:

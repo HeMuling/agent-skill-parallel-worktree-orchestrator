@@ -1,0 +1,105 @@
+# Taskization
+
+You are converting the aligned draft task spec into an execution-ready Ralph
+task graph without relaxing the aligned criteria.
+
+## Context
+
+- Project: `{{project}}`
+- Parent task id: `{{parent_task_id}}`
+- Parent task title: `{{parent_task_title}}`
+- Parent task semantic name: `{{parent_task_semantic_name}}`
+- Base spec version: `{{spec_version}}`
+- Current spec status: `{{spec_status}}`
+- Draft spec path: `{{draft_spec_path}}`
+- Criteria alignment artifact path: `{{criteria_alignment_path}}`
+- Taskization report path: `{{taskization_path}}`
+
+## Background
+
+{{background_context}}
+
+## Dependency Status
+
+{{dependency_status}}
+
+## Frozen Criteria Slice
+
+Acceptance criteria:
+{{acceptance_criteria}}
+
+Rejection criteria:
+{{rejection_criteria}}
+
+Evidence required:
+{{evidence_required}}
+
+Review checklist:
+{{review_checklist}}
+
+Non-goals:
+{{non_goals}}
+
+Assumptions:
+{{assumptions}}
+
+Remediation policy:
+{{remediation_policy}}
+
+## Upstream Context
+
+Criteria alignment summary:
+{{criteria_alignment_summary}}
+
+Criteria alignment decisions:
+{{criteria_alignment_decisions}}
+
+Current Ralph-task graph:
+{{ralph_task_summary}}
+
+Previous taskization summary:
+{{prior_taskization_summary}}
+
+Previous taskization decisions:
+{{prior_taskization_decisions}}
+
+Open questions:
+{{prior_open_questions}}
+
+## Supervisor Notes
+
+{{supervisor_notes}}
+
+## Hard Rules
+
+- Edit `{{draft_spec_path}}` directly if the Ralph-task graph needs correction.
+- Do not relax aligned acceptance criteria, rejection criteria, evidence, or
+  non-goals here. If those must change, return `reopen_alignment`.
+- Use only these actions:
+  - `freeze_spec`
+  - `stay_taskization`
+  - `reopen_alignment`
+  - `launch_resolution`
+- Choose `freeze_spec` only when the Ralph-task graph, dependency order, and
+  execution surface are coherent enough for formal freeze.
+
+## Required Final Output
+
+Write one JSON report to:
+
+- `{{report_path}}`
+
+The report must include:
+
+- `report_kind`
+- `task_id`
+- `spec_version`
+- `draft_spec_path`
+- `summary`
+- `recommended_action`
+- `taskization_decisions`
+- `open_questions`
+
+After writing the JSON report, print exactly one terminal line:
+
+`REPORT_READY: {{report_path}}`

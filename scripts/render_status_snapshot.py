@@ -37,6 +37,7 @@ def _task_items(manifest: dict, state: dict) -> list[dict]:
                 "title": task.get("title", ""),
                 "status": status,
                 "spec_status": task_state.get("spec_status", "unknown"),
+                "planning_stage": task_state.get("planning_stage", ""),
                 "spec_version": task_state.get("spec_version", "unknown"),
                 "spec_user_confirmed": bool(task_state.get("spec_user_confirmed", False)),
                 "draft_spec_path": task_state.get("draft_spec_path", ""),
@@ -84,6 +85,9 @@ def _render_markdown(snapshot: dict) -> str:
                     line += f" (packet: `{item['confirmation_request_md_path']}`)"
             elif item.get("spec_status") in {"draft", "alignment_pending"} and item.get("draft_spec_path"):
                 line += " (draft spec prepared)"
+            planning_stage = str(item.get("planning_stage") or "").strip()
+            if planning_stage:
+                line += f" (planning stage: `{planning_stage}`)"
             current = item.get("current_ralph_task")
             if current:
                 line += f" (current Ralph task: `{current}`)"

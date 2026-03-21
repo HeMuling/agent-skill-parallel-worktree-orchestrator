@@ -78,11 +78,13 @@ def _task_spec_summary(manifest: dict, task: dict | None, task_state: dict, runt
     risk = task_spec.get("risk") or {}
     lines = [
         f"spec_status: {task_state.get('spec_status') or task_spec.get('spec_status') or 'unknown'}",
+        f"planning_stage: {task_state.get('planning_stage') or 'none'}",
         f"spec_version: {task_state.get('spec_version') or task_spec.get('spec_version') or 'unknown'}",
         f"frozen_spec_path: {task_state.get('frozen_spec_path') or task_spec.get('_path') or 'none'}",
         f"draft_spec_path: {task_state.get('draft_spec_path') or 'none'}",
         f"plan_review_artifact: {task_state.get('last_plan_review_artifact_path') or 'none'}",
         f"criteria_alignment_artifact: {task_state.get('last_criteria_alignment_artifact_path') or 'none'}",
+        f"taskization_artifact: {task_state.get('last_taskization_artifact_path') or 'none'}",
         f"spec_user_confirmed: {bool(task_state.get('spec_user_confirmed', False))}",
         f"confirmation_request_json: {task_state.get('last_confirmation_request_json_path') or 'none'}",
         f"confirmation_request_md: {task_state.get('last_confirmation_request_md_path') or 'none'}",
@@ -100,6 +102,7 @@ def _runtime_state_summary(state: dict, task_id: str | None) -> str:
         task_state = tasks.get(task_id, {})
         lines = [
             f"task_status: {task_state.get('status', 'pending')}",
+            f"planning_stage: {task_state.get('planning_stage') or 'none'}",
             f"semantic_name: {task_state.get('semantic_name') or 'none'}",
             f"current_ralph_task: {task_state.get('current_ralph_task') or 'none'}",
             f"last_report_path: {task_state.get('last_report_path') or 'none'}",
