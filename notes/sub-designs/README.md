@@ -33,3 +33,12 @@
 - 如果要设计 AI 协作和 token 策略，优先看 `04`。
 - 如果要落 repair / replay / resolution / fresh worktree 规则，优先看 `05`。
 - 如果要设计 top-top session 的最小人机交互规则、参数确认与 human gate 检查顺序，优先看 `06`。
+
+## 当前状态速览
+
+- `01`：核心流程已实现；top-top session 的最小人机协作规则已由 `06` 补充，但仍未引入额外 UI / bridge。
+- `02`：核心 risk / criteria / validator contract 已实现；独立 reviewer 当前仍主要体现为 prompt / contract 级约束。
+- `03`：大部分已实现；当前采用 `taskization_commit -> freeze_spec` 的简化路径，没有单独 manifest commit artifact。
+- `04`：核心 role contract 已实现；supporting roles 当前仍以 prompt bundle 形式生效，而不是额外 runtime lane。
+- `05`：部分实现；repair / replay / resolution / fresh worktree 已接进 runtime，但 remediation 矩阵与 runtime 命名仍未完全一一对齐。
+- `06`：规则层已落地到设计与 skill/reference 文档；当前是最小 pull-based operator protocol，不包含额外通知基础设施。
