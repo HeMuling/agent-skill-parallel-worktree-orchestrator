@@ -236,6 +236,8 @@ def _validate_validator(report: dict, args: argparse.Namespace, errors: list[str
     _require_string(report, "recommended_route", errors)
     _require_string_list(report, "evidence_paths", errors)
     _require_string_list(report, "gates_run", errors)
+    _require_string_list(report, "review_dimensions", errors)
+    _require_bool(report, "independent_validation_done", errors)
 
     if outcome == "review_failed":
         failure_scope = _require_string(report, "failure_scope", errors)
@@ -340,6 +342,8 @@ def _validate_plan_review(report: dict, args: argparse.Namespace, errors: list[s
         errors.append(f"recommended_action must be one of {sorted(PLAN_REVIEW_ACTIONS)}")
     _require_string_list(report, "findings", errors)
     _require_string_list(report, "open_questions", errors)
+    _require_string_list(report, "completed_review_roles", errors)
+    _require_string_list(report, "review_load_notes", errors)
     if action == "advance_to_alignment" and report.get("open_questions") not in ([], None):
         warnings.append("advance_to_alignment plan review should usually leave no open_questions")
 

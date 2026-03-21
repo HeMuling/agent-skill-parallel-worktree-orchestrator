@@ -13,6 +13,7 @@ from spec_contract import (
     load_effective_task_spec,
     load_working_task_spec,
     normalize_review_checklist,
+    risk_process_profile,
 )
 
 
@@ -372,6 +373,7 @@ def _validator_values(manifest: dict, task: dict, task_state: dict, runtime_root
     last_worker_report = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "worker")
     last_validator = _read_report(runtime_root, task["id"], task_state, current_ralph_id, "validator")
     paths = _default_task_paths(task, task_state, runtime_root)
+    risk_profile = risk_process_profile(task_spec)
     file_class_summary = {
         "class_a": manifest.get("file_classes", {}).get("class_a", []),
         "class_b": manifest.get("file_classes", {}).get("class_b", []),
@@ -411,6 +413,11 @@ def _validator_values(manifest: dict, task: dict, task_state: dict, runtime_root
             + [str(item) for item in ralph_task.get("evidence_required", [])],
             empty="- No mandatory evidence recorded",
         ),
+        "required_review_dimensions": _bullet_list(
+            [str(item) for item in risk_profile.get("validator_dimensions", [])],
+            empty="- No additional review dimensions required",
+        ),
+        "independent_validation_required": str(bool(risk_profile.get("independent_validation_required"))).lower(),
         "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
         "gates": _bullet_list([str(item) for item in ralph_task.get("gates", [])]),
         "file_class_summary": _format_value(file_class_summary, empty="- No file classes recorded"),
@@ -559,6 +566,7 @@ def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_ro
     last_report = _read_report(runtime_root, task["id"], task_state, _current_ralph_id(task, task_state), "plan_review")
     paths = _default_task_paths(task, task_state, runtime_root)
     risk = _risk(task_spec)
+    risk_profile = risk_process_profile(task_spec)
     return {
         "project": str(manifest.get("project") or ""),
         "parent_task_id": task["id"],
@@ -574,6 +582,11 @@ def _plan_review_values(manifest: dict, task: dict, task_state: dict, runtime_ro
         "risk_level": str(risk.get("risk_level") or "unknown"),
         "tripwire_sensitive": str(bool(risk.get("tripwire_sensitive"))).lower(),
         "assessment_confidence": str(risk.get("assessment_confidence") or "unknown"),
+        "review_load_label": str(risk_profile.get("review_load_label") or "unknown"),
+        "required_plan_review_roles": _bullet_list(
+            [str(item) for item in risk_profile.get("plan_review_roles", [])],
+            empty="- No extra review roles required",
+        ),
         "acceptance_criteria": _bullet_list([str(item) for item in task_spec.get("acceptance_criteria", [])]),
         "rejection_criteria": _bullet_list([str(item) for item in task_spec.get("rejection_criteria", [])]),
         "evidence_required": _bullet_list([str(item) for item in task_spec.get("evidence_required", [])]),

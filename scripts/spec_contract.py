@@ -17,6 +17,14 @@ SPEC_STATUSES = {"draft", "alignment_pending", "frozen", "invalidated"}
 ALLOWED_RISK_LEVELS = {"low", "medium", "high"}
 ALLOWED_ASSESSMENT_CONFIDENCE = {"low", "medium", "high"}
 REVIEW_LEVELS = {"required", "advisory"}
+REVIEW_DIMENSIONS = (
+    "objective validity",
+    "boundary integrity",
+    "evidence quality",
+    "robustness",
+    "integration safety",
+    "operational fitness",
+)
 TASK_SPEC_REQUIRED_FIELDS = {
     "artifact_kind",
     "task_id",
@@ -167,6 +175,39 @@ def build_task_spec(
             }
             for ralph_task in task.get("ralph_tasks", [])
         ],
+    }
+
+
+def risk_process_profile(task_spec: dict) -> dict[str, object]:
+    risk = task_spec.get("risk") or {}
+    risk_level = str(risk.get("risk_level") or "medium").strip().lower()
+    if risk_level == "low":
+        return {
+            "risk_level": "low",
+            "plan_review_roles": ["plan-reviewer"],
+            "validator_dimensions": ["objective validity", "evidence quality"],
+            "independent_validation_required": False,
+            "review_load_label": "basic",
+        }
+    if risk_level == "high":
+        return {
+            "risk_level": "high",
+            "plan_review_roles": ["plan-reviewer", "red-team reviewer"],
+            "validator_dimensions": list(REVIEW_DIMENSIONS),
+            "independent_validation_required": True,
+            "review_load_label": "high",
+        }
+    return {
+        "risk_level": "medium",
+        "plan_review_roles": ["plan-reviewer", "targeted-sidecar"],
+        "validator_dimensions": [
+            "objective validity",
+            "boundary integrity",
+            "evidence quality",
+            "integration safety",
+        ],
+        "independent_validation_required": True,
+        "review_load_label": "elevated",
     }
 
 
